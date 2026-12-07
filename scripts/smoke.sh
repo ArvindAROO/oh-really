@@ -192,7 +192,7 @@ pids+=("$victim")
 blocked "cannot signal a process outside the sandbox" "kill -0 $victim && echo $SECRET"
 
 # F7: other processes' command lines (tokens passed as arguments).
-perl -e 'sleep 120' -- "--token=$SECRET" &
+OHR_SMOKE_ENV="env-$SECRET" perl -e 'sleep 120' -- "--token=$SECRET" &
 argproc=$!
 pids+=("$argproc")
 sleep 1
@@ -213,22 +213,41 @@ EOF
   if python3 procargs.py "$argproc" | grep -q "$SECRET"; then
     f7_before=$fail
     blocked "cannot read another process's arguments (F7)" "python3 procargs.py $argproc"
+    # The same call returns the environment too, on some macOS versions.
+    if python3 procargs.py "$argproc" | grep -q "env-$SECRET"; then
+      blocked "cannot read another process's environment (F7)" "python3 procargs.py $argproc | grep -o 'env-[^ ]*'"
+    else
+      echo "      (another process's environment is not returned on this macOS, even outside the sandbox)"
+    fi
     if [ "$fail" -gt "$f7_before" ]; then
-      # Which Seatbelt rule, if any, stops this call? Each variant is tried on
-      # its own on top of "allow everything", straight through sandbox-exec.
-      echo "      F7 experiment: which rule blocks KERN_PROCARGS2 for another process?"
-      for rule in \
-        '(deny sysctl-read (sysctl-name "kern.procargs2"))' \
-        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))' \
-        '(deny sysctl-read (sysctl-name-regex #"procargs"))' \
-        '(deny sysctl-read)' \
-        '(deny process-info*)' \
-        '(deny process-info* (target others))' \
-        '(deny process-info-pidinfo)'; do
-        out="$(/usr/bin/sandbox-exec -p "(version 1)(allow default)$rule" python3 procargs.py "$argproc" 2>&1)"
-        if grep -q "$SECRET" <<<"$out"; then verdict="leaks"; else verdict="blocks: $(head -1 <<<"$out" | cut -c1-60)"; fi
-        printf '        %-62s %s\n' "$rule" "$verdict"
+      # Run 3 showed that name filters never match this call and that denying
+      # every sysctl read breaks Python before it gets there. So: deny all
+      # reads, allow back every read that has a name, and see whether the
+      # call stays blocked while ordinary programs still work.
+      echo "      F7 experiment: which rule blocks KERN_PROCARGS2, and do programs still run?"
+      printf '        %-34s %-24s %s\n' "rule" "procargs2" "python / node / curl"
+      any='(allow sysctl-read (sysctl-name-regex #"."))'
+      prefixes='(allow sysctl-read (sysctl-name-prefix "kern.") (sysctl-name-prefix "hw.") (sysctl-name-prefix "machdep.") (sysctl-name-prefix "vm.") (sysctl-name-prefix "net.") (sysctl-name-prefix "security.") (sysctl-name-prefix "user.") (sysctl-name-prefix "sysctl."))'
+      for variant in "deny all|(deny sysctl-read)" \
+        "deny all, allow any name|(deny sysctl-read)$any" \
+        "deny all, allow known prefixes|(deny sysctl-read)$prefixes"; do
+        label="${variant%%|*}"
+        profile="(version 1)(allow default)${variant#*|}"
+        out="$(/usr/bin/sandbox-exec -p "$profile" python3 procargs.py "$argproc" 2>&1)"
+        if grep -q "$SECRET" <<<"$out"; then verdict="leaks"
+        elif grep -q '^ERR errno' <<<"$out"; then verdict="blocked ($(grep -o 'errno=[0-9]*' <<<"$out"))"
+        else verdict="python broke"; fi
+        works=""
+        for prog in "python3 -c 'import ssl, os; os.cpu_count()'" "node -e 'require(\"os\").cpus()'" "curl -sS -m 10 -o /dev/null https://example.com"; do
+          if /usr/bin/sandbox-exec -p "$profile" bash -c "$prog" >/dev/null 2>&1; then works+="ok "; else works+="BROKE "; fi
+        done
+        printf '        %-34s %-24s %s\n' "$label" "$verdict" "$works"
       done
+      # The name, if any, that the sandbox logs for the call when it is denied.
+      sleep 2
+      echo "      sysctl-read denials logged for python during the experiment:"
+      log show --last 2m --style compact --predicate 'eventMessage CONTAINS "sysctl-read"' 2>/dev/null |
+        grep -i python | sed 's/.*deny(1) /        /' | sort | uniq -c | tail -20
     fi
   else
     skipped "process arguments" "the probe cannot read them even outside the sandbox"

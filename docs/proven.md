@@ -65,7 +65,7 @@ This system is ready: every protection can be enforced.
 ```
 This proves the macOS checks: arm64 accepted, Darwin version parsed against the macOS 12 minimum, and `sandbox-exec` found. It does **not** prove the Seatbelt sandbox itself. No macOS run has yet started a tool under the generated profile, so sections 4 to 6 (files, network, processes and saving settings) are proven on Linux only.
 
-A later review on a real Mac found that every sandboxed command aborted at startup under this profile, while `doctor` still printed "ready" (findings.md, F1 and F8). `doctor` now also starts a program under the real generated sandbox and reports a "Sandbox starts a program" check. Re-prove 1.6 with that check present.
+A later review on a real Mac found that every sandboxed command aborted at startup under this profile, while `doctor` still printed "ready" (security review F1 and F8, `bugs.md` 12). `doctor` now also starts a program under the real generated sandbox and reports a "Sandbox starts a program" check. Re-prove 1.6 with that check present.
 
 **1.2** `oh-really doctor`:
 ```
@@ -138,7 +138,10 @@ Run from a scratch folder `~/ohr-test` with the default (strict) profile:
 |---|---|---|---|---|
 | 5.1 | Default profile: no network at all | L1 | 2026-11-26 | proven |
 | 5.2 | Allowlist: allowed host works, others blocked with an "oh really?" line | L1 | 2026-11-26 | proven |
-| 5.3 | `--net open` gives full network | L2 | 2026-12-07 | proven for the Landlock path (CI smoke: reaches the internet, abstract and file sockets blocked). The proxy path for kernels before 6.12 is not yet proven |
+| 5.3 | `--net open` gives full network | L2 | 2026-12-07 | proven for the Landlock path (CI smoke: reaches the internet, plain TCP works, abstract and file sockets blocked) |
+| 5.4 | `--net open` through the proxy (kernels before 6.12): web traffic works, the notice is printed, sockets and plain TCP are refused | L2 | 2026-12-07 | proven with the path forced by `OH_REALLY_NET_OPEN=proxy` on a new kernel. Not yet seen on a real pre-6.12 kernel |
+| 5.5 | A tool cannot type into the user's terminal (TIOCSTI, F4) | L2 | 2026-12-07 | proven (CI smoke, with `dev.tty.legacy_tiocsti=1` so the call works outside the sandbox) |
+| 5.6 | macOS: allowlist and `--net open` reach HTTPS sites (certificate checks work), `--net open` allows plain TCP, socket files stay blocked | M1 | 2026-12-07 | proven (CI smoke, third macOS run) |
 
 - **5.1** `oh-really curl ... https://example.com`: `Could not resolve host`. The sandbox has no network and no DNS.
 - **5.2** With `example.com` allowed: `https://example.com` returned `200` through the proxy and the in-sandbox relay. `https://google.com` printed `oh really? default tried to reach google.com:443, blocked` and curl got `CONNECT tunnel failed, response 403`.

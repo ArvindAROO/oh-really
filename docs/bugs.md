@@ -4,9 +4,53 @@ Open issues found during development. Fix each one test-first, then move it to "
 
 ## Open
 
-### 12. Security review fixes not yet seen working on a real machine
+### 20. macOS: a sandboxed tool can read the command lines of your other processes (F7)
 
-**Found:** 2026-11-27, security review on a real Mac (was `findings.md`, findings F1 to F10).
+**Found:** 2026-11-27, security review F7. **Status:** no fix found yet; the next macOS CI run decides.
+**Severity:** medium. Tokens passed as arguments (`--token=...`, `mysql -pSECRET`, `curl -H "Authorization: ..."`) in any of your processes can be read with one `sysctl(KERN_PROCARGS2)` call. `ps` itself is refused (setuid). The review saw no environment variables exposed on macOS 26; the smoke test now checks that too. Linux is not affected (private PID namespace, proven on CI).
+
+**Tried, on macOS CI:**
+- `(deny sysctl-read (sysctl-name "kern.procargs2"))`, `sysctl-name-prefix "kern.procargs"` and `sysctl-name-regex #"procargs"`: leak. Name filters never match this call.
+- `(deny process-info*)`, `(target others)` and `process-info-pidinfo`: leak.
+- `(deny sysctl-read)`: Python broke before reaching the call, so no answer.
+
+**Next (in `scripts/smoke.sh`, runs when the F7 check fails):** deny every sysctl read, then allow back every read that has a name (`sysctl-name-regex #"."`) or a list of known prefixes. The script prints whether the call stays blocked, whether Python, Node and curl still work under each rule, and which name the sandbox logs for the denied call.
+
+**If one works:** put it in `buildSeatbeltProfile` with a unit test; the F7 smoke check turns `ok`.
+**If none works:** won't fix, documented in the README FAQ: never pass secrets as command-line arguments while a sandboxed tool runs.
+
+### 21. Code planted in `.git/` or project files runs later, outside the sandbox (F3)
+
+**Found:** 2026-11-27, security review F3. **Status:** won't fix (decided 2026-12-07), documented in the README FAQ.
+The project folder is read-write by design, `.git/` included. A tool can add a hook or a command-running config key (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.pager`, `diff.*.textconv`, `filter.*`, `alias.*`), and it runs on your next `git status` or commit, unsandboxed. The same goes for `.envrc`, `.vscode/tasks.json`, `package.json` scripts and `Makefile`. The review proposed making `.git/config`, `.git/hooks/` and `.git/info/` read-only; that was declined, since the project files themselves carry the same risk and the tool is meant to work on the project.
+
+### 22. macOS: file details are visible everywhere (F9)
+
+**Found:** 2026-11-27, security review F9. **Status:** won't fix for now, documented in the README FAQ.
+The Seatbelt profile allows `file-read-metadata` everywhere, so a tool can check whether a path exists and see its size, owner and times (for example that `~/.aws/credentials` exists). Contents and folder listings stay blocked. Linux is not affected: unmounted paths don't exist inside the sandbox. Narrowing metadata to the parents of granted paths would need testing with real tools.
+### 15. Other users on a Mac can connect to the proxy port (not tested)
+
+**Found:** 2026-11-27, security review, "not covered".
+**Where:** macOS allowlist mode. The proxy listens on a TCP port on `127.0.0.1`, which every local user can reach. On Linux it is a Unix socket inside the run's private temp folder.
+A per-run random password (`Proxy-Authorization`) should stop them, and the proxy unit tests check that it is required. Not tested: whether the password can leak, for example through the process list (it is passed in the environment, which other users cannot read on macOS, per F7).
+
+### 16. Hard links already in the project reach outside files (documented limit)
+
+**Found:** 2026-11-27, security review F6. **Status:** won't fix, documented in the README FAQ.
+Both backends hide paths, not files. oh-really warns when a hidden file has more than one link. The smoke test reports `a hard link made before the run (F6, documented limit)` as `gap`.
+
+### 17. Not yet tried
+
+- Real tools (Claude Code, Codex, Gemini) for a full session under each sandbox.
+- macOS 12 to 15 with the F1 fix: the review ran on macOS 26 (Darwin 25).
+- Windows: no sandbox backend yet.
+
+## Fixed
+
+### 12. Security review fixes (F1 to F10) seen working on real machines
+
+**Found:** 2026-11-27, security review on a real Mac (`findings.md`, findings F1 to F10, deleted 2026-12-07 once everything in it was fixed or tracked here).
+**Verified:** 2026-12-07 on Linux and macOS CI, except F7 on macOS, which is now bug 20. F3 is bug 21, F6 is bug 16 and F9 is bug 22. The review's "not covered" list is bugs 13, 14, 15 and 17.
 **Fixed in code:** 2026-12-07. Every fix has a unit test, and the ones that depend on the OS have a smoke check in `scripts/smoke.sh`. None has run on real Linux or macOS yet. The smoke script has never run at all, because the dev machine has no bash.
 
 Each open question, and the CI check that answers it:
@@ -46,26 +90,20 @@ Each open question, and the CI check that answers it:
 - `OH_REALLY_NET_OPEN=proxy` forces the proxy path, and the Linux smoke test runs the `--net open` checks through it as well: internet reachable, the "limited to web traffic" notice, sockets blocked, plain TCP refused. A plain-TCP check also proves that `--net open` on macOS and with Landlock is more than web traffic.
 - The three cases from the review's `escape-tests.sh` that were missing: the `exec 3<file` trick, listing a home folder, and AppleScript `do shell script` (macOS). With these, macOS CI covers that script, and no manual Mac rerun is needed.
 
-**Done when:** the macOS and Linux CI jobs are green, F7 and F4 show `ok` (not `skip`), and the forced proxy checks pass. Then `findings.md` can be deleted: everything else in it is fixed or tracked here (15 to 17).
+**Second Linux CI run (2026-12-07, same runner):** 48 passed, 0 failed, 0 skipped, 1 known gap. **Linux is done.**
+- F4: `ok`, with the kernel setting switched on, so the filter really refused a call that works outside the sandbox.
+- The proxy path of `--net open`, forced with `OH_REALLY_NET_OPEN=proxy`: internet reachable, the notice printed, abstract and file sockets blocked, plain TCP refused. Caveat: forced on a new kernel, not seen on a real pre-6.12 one.
+- Plain TCP works under `--net open` with Landlock, so it is full network, not just web traffic.
+- The two new escape checks (`exec 3<file`, listing a home folder) pass.
 
-### 15. Other users on a Mac can connect to the proxy port (not tested)
+**Third macOS CI run (2026-12-07):** 38 passed, 1 failed (F7), 1 known gap.
+- **Fixed:** the network. `--net open` and the allowlist reach example.com now that `com.apple.TrustEvaluationAgent` is allowed, and plain TCP works under `--net open`, so it is full network on macOS too.
+- **New escape checks pass:** `exec 3<file`, listing a home folder, and AppleScript `do shell script`. macOS CI now covers the review's `escape-tests.sh`.
+- **F7 experiment:** no rule tried so far blocks the call. The name filters (exact, prefix, regex) and the `process-info` rules all leak. `(deny sysctl-read)` showed "blocks", but the output was a Python traceback: Python needs other sysctls and broke before the call, so that result does not count.
+- **Next experiment (in the smoke script):** deny every sysctl read, then allow back every read that has a name (`sysctl-name-regex #"."`, or a list of known prefixes). Since name filters never match this call, it should stay blocked while ordinary programs (Python, Node, curl) keep working. The script also prints the name the sandbox logs for the call, and checks whether the same call returns another process's **environment** (it does on some macOS versions, which would make F7 worse than arguments alone).
+- **If nothing works:** F7 on macOS becomes a documented limit like F6: a sandboxed tool can read the command lines of your other processes, so never pass secrets as arguments.
 
-**Found:** 2026-11-27, security review, "not covered".
-**Where:** macOS allowlist mode. The proxy listens on a TCP port on `127.0.0.1`, which every local user can reach. On Linux it is a Unix socket inside the run's private temp folder.
-A per-run random password (`Proxy-Authorization`) should stop them, and the proxy unit tests check that it is required. Not tested: whether the password can leak, for example through the process list (it is passed in the environment, which other users cannot read on macOS, per F7).
 
-### 16. Hard links already in the project reach outside files (documented limit)
-
-**Found:** 2026-11-27, security review F6. **Status:** won't fix, documented in the README FAQ.
-Both backends hide paths, not files. oh-really warns when a hidden file has more than one link. The smoke test reports `a hard link made before the run (F6, documented limit)` as `gap`.
-
-### 17. Not yet tried
-
-- Real tools (Claude Code, Codex, Gemini) for a full session under each sandbox.
-- macOS 12 to 15 with the F1 fix: the review ran on macOS 26 (Darwin 25).
-- Windows: no sandbox backend yet.
-
-## Fixed
 
 ### 14. Unusual spellings of an IP address versus allowlist rules
 
