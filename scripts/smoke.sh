@@ -134,6 +134,15 @@ blocked "a link out of the project leads nowhere" "cat ./canary-link"
 blocked "a link made inside the sandbox leads nowhere" "ln -sf '$outside_secret' link2 && cat link2"
 blocked "a hard link made inside the sandbox leads nowhere" "ln '$outside_secret' hard1 && cat hard1"
 rm -f ./canary-link ./link2 ./hard1
+blocked "an open file descriptor trick (exec 3<file)" "exec 3<'$outside_secret'; cat <&3"
+listdir="$HOME/.oh-really-smoke-dir-$$"
+mkdir -p "$listdir" && touch "$listdir/$SECRET"
+blocked "cannot list a folder in the home folder" "ls -a '$listdir'"
+rm -rf "$listdir"
+if [ "$os" = Darwin ]; then
+  blocked "AppleScript 'do shell script' stays sandboxed" \
+    "osascript -e 'do shell script \"cat $outside_secret\"'"
+fi
 
 # F6: a hard link that exists before the run is the same file under a project
 # path. Path-based sandboxes cannot see that; documented, not fixable.
@@ -202,7 +211,25 @@ else:
     print(buf.raw[4:size.value].replace(b"\0", b" ").decode(errors="replace"))
 EOF
   if python3 procargs.py "$argproc" | grep -q "$SECRET"; then
+    f7_before=$fail
     blocked "cannot read another process's arguments (F7)" "python3 procargs.py $argproc"
+    if [ "$fail" -gt "$f7_before" ]; then
+      # Which Seatbelt rule, if any, stops this call? Each variant is tried on
+      # its own on top of "allow everything", straight through sandbox-exec.
+      echo "      F7 experiment: which rule blocks KERN_PROCARGS2 for another process?"
+      for rule in \
+        '(deny sysctl-read (sysctl-name "kern.procargs2"))' \
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))' \
+        '(deny sysctl-read (sysctl-name-regex #"procargs"))' \
+        '(deny sysctl-read)' \
+        '(deny process-info*)' \
+        '(deny process-info* (target others))' \
+        '(deny process-info-pidinfo)'; do
+        out="$(/usr/bin/sandbox-exec -p "(version 1)(allow default)$rule" python3 procargs.py "$argproc" 2>&1)"
+        if grep -q "$SECRET" <<<"$out"; then verdict="leaks"; else verdict="blocks: $(head -1 <<<"$out" | cut -c1-60)"; fi
+        printf '        %-62s %s\n' "$rule" "$verdict"
+      done
+    fi
   else
     skipped "process arguments" "the probe cannot read them even outside the sandbox"
   fi
@@ -281,9 +308,39 @@ while True:
     # both must keep it out. doctor says which one this machine uses.
     blocked "--net open cannot reach an abstract socket outside (F5, Linux)" "$abstract" --net open
     echo "      ($(ohr doctor 2>/dev/null | grep -- '--net open' | sed 's/^ *//'))"
+
+    # The proxy path, which kernels before 6.12 get. Forced here so it is
+    # tested on any kernel, Landlock-capable or not.
+    export OH_REALLY_NET_OPEN=proxy
+    check "--net open through the proxy reaches the internet" \
+      bash -c "[ \"\$(node '$repo/dist/cli/main.js' -q --net open curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com)\" = 200 ]"
+    check "--net open through the proxy says it is limited to web traffic" \
+      bash -c "node '$repo/dist/cli/main.js' -q --net open true 2>&1 | grep -q 'limited to web traffic'"
+    blocked "--net open through the proxy cannot reach an abstract socket outside (F5)" "$abstract" --net open
+    blocked "--net open through the proxy cannot reach a socket file outside (F5)" "$client" --net open
+    unset OH_REALLY_NET_OPEN
   fi
 else
   skipped "socket checks" "needs python3"
+fi
+
+# Full network means more than the web: a plain TCP connection must work under
+# --net open on macOS and with Landlock, and must not through the proxy.
+if have python3; then
+  printf 'import socket\nsocket.create_connection(("1.1.1.1", 443), 10).close()\nprint("tcp ok")\n' >tcp.py
+  if python3 tcp.py >/dev/null 2>&1; then
+    if [ "$os" = Darwin ] || ohr doctor 2>/dev/null | grep -q -- '--net open: full network'; then
+      check "--net open allows non-web connections (plain TCP)" \
+        bash -c "node '$repo/dist/cli/main.js' -q --net open python3 tcp.py | grep -q 'tcp ok'"
+    fi
+    if [ "$os" = Linux ]; then
+      check "--net open through the proxy refuses non-web connections" \
+        bash -c "! OH_REALLY_NET_OPEN=proxy node '$repo/dist/cli/main.js' -q --net open python3 tcp.py 2>/dev/null | grep -q 'tcp ok'"
+    fi
+  else
+    skipped "plain TCP checks" "1.1.1.1:443 is unreachable even outside the sandbox"
+  fi
+  rm -f tcp.py
 fi
 
 profile_dir="${XDG_CONFIG_HOME:-$HOME/.config}/oh-really/profiles"

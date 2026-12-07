@@ -3,7 +3,12 @@ import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, afterAll, describe, expect, it } from "vitest";
-import { type ProxyEvent, type RunningProxy, startProxy } from "../../src/net/proxy.js";
+import {
+  type Lookup,
+  type ProxyEvent,
+  type RunningProxy,
+  startProxy,
+} from "../../src/net/proxy.js";
 
 let echoPort: number;
 let httpPort: number;
@@ -115,6 +120,177 @@ describe("startProxy", () => {
     const { status, socket } = await rawConnect(`127.0.0.1:${echoPort}`, "", proxy.endpoint);
     socket.destroy();
     expect(status).toMatch(/^HTTP\/1\.1 407/);
+  });
+
+  describe("names that resolve to this machine or the local network (bug 13)", () => {
+    const connectVia = async (
+      target: string,
+      opts: { allow?: string[]; allowAll?: boolean; lookup?: Lookup },
+    ) => {
+      const events: ProxyEvent[] = [];
+      proxy = await startProxy({
+        allow: opts.allow ?? [],
+        ...(opts.allowAll ? { allowAll: true } : {}),
+        ...(opts.lookup ? { lookup: opts.lookup } : {}),
+        token: TOKEN,
+        listen: { port: 0 },
+        onEvent: (e) => events.push(e),
+      });
+      const { status, socket } = await rawConnect(
+        target,
+        `Proxy-Authorization: ${auth}\r\n`,
+        proxy.endpoint,
+      );
+      socket.destroy();
+      return { status, events };
+    };
+    const resolvesTo =
+      (address: string): Lookup =>
+      async () => [{ address, family: address.includes(":") ? 6 : 4 }];
+
+    it("refuses an allowed name that resolves to loopback", async () => {
+      const { status, events } = await connectVia(`localhost:${echoPort}`, {
+        allow: [`localhost:${echoPort}`],
+      });
+      expect(status).toBe("HTTP/1.1 403 Forbidden");
+      expect(events).toEqual([
+        { host: "localhost", port: echoPort, allowed: false, reason: "local-address" },
+      ]);
+    });
+
+    it.each(["10.0.0.5", "192.168.1.10", "169.254.169.254", "::1", "::ffff:127.0.0.1"])(
+      "refuses an allowed name that resolves to %s (DNS rebinding)",
+      async (address) => {
+        const { status } = await connectVia("api.example.test:443", {
+          allow: ["api.example.test"],
+          lookup: resolvesTo(address),
+        });
+        expect(status).toBe("HTTP/1.1 403 Forbidden");
+      },
+    );
+
+    it("still allows a local address that a rule names itself", async () => {
+      const { status } = await connectVia(`127.0.0.1:${echoPort}`, {
+        allow: [`127.0.0.1:${echoPort}`],
+      });
+      expect(status).toBe("HTTP/1.1 200 Connection Established");
+    });
+
+    it("connects to the address it checked, never resolving the name a second time", async () => {
+      // The fake name only resolves through the injected lookup. If the proxy
+      // looked it up again when connecting, the connection would fail.
+      const { status } = await connectVia(`only-via-lookup.test:${echoPort}`, {
+        allowAll: true,
+        lookup: resolvesTo("127.0.0.1"),
+      });
+      expect(status).toBe("HTTP/1.1 200 Connection Established");
+    });
+
+    it("under --net open through the proxy, reaches localhost by design", async () => {
+      const { status } = await connectVia(`localhost:${echoPort}`, { allowAll: true });
+      expect(status).toBe("HTTP/1.1 200 Connection Established");
+    });
+
+    it("answers 502 when an allowed name cannot be resolved", async () => {
+      const { status } = await connectVia("nowhere.test:443", {
+        allow: ["nowhere.test"],
+        lookup: async () => {
+          throw new Error("ENOTFOUND");
+        },
+      });
+      expect(status).toBe("HTTP/1.1 502 Bad Gateway");
+    });
+
+    it("applies to plain HTTP requests too", async () => {
+      const events: ProxyEvent[] = [];
+      proxy = await startProxy({
+        allow: [`localhost:${httpPort}`],
+        token: TOKEN,
+        listen: { port: 0 },
+        onEvent: (e) => events.push(e),
+      });
+      const port = "port" in proxy.endpoint ? proxy.endpoint.port : 0;
+      const status = await new Promise<number>((resolve, reject) => {
+        request(
+          {
+            host: "127.0.0.1",
+            port,
+            path: `http://localhost:${httpPort}/`,
+            headers: { "proxy-authorization": auth },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        )
+          .once("error", reject)
+          .end();
+      });
+      expect(status).toBe(403);
+      expect(events[0]?.reason).toBe("local-address");
+    });
+  });
+
+  describe("unusual spellings of an IP address (bug 14)", () => {
+    // Requests are normalised with the URL parser before any rule is checked,
+    // so every spelling of 127.0.0.1 is the same address.
+    it.each(["2130706433", "0x7f.1", "0177.0.0.1", "127.1", "[::ffff:127.0.0.1]", "[::1]"])(
+      "%s does not slip past an allowlist of names",
+      async (spelling) => {
+        const events: ProxyEvent[] = [];
+        proxy = await startProxy({
+          allow: ["api.anthropic.com"],
+          token: TOKEN,
+          listen: { port: 0 },
+          onEvent: (e) => events.push(e),
+        });
+        const { status, socket } = await rawConnect(
+          `${spelling}:443`,
+          `Proxy-Authorization: ${auth}\r\n`,
+          proxy.endpoint,
+        );
+        socket.destroy();
+        expect(status).toBe("HTTP/1.1 403 Forbidden");
+      },
+    );
+
+    it.each(["2130706433", "0x7f.1", "127.1"])(
+      "%s matches a rule that names 127.0.0.1, since it is the same address",
+      async (spelling) => {
+        proxy = await startProxy({
+          allow: [`127.0.0.1:${echoPort}`],
+          token: TOKEN,
+          listen: { port: 0 },
+        });
+        const { status, socket } = await rawConnect(
+          `${spelling}:${echoPort}`,
+          `Proxy-Authorization: ${auth}\r\n`,
+          proxy.endpoint,
+        );
+        socket.destroy();
+        expect(status).toBe("HTTP/1.1 200 Connection Established");
+      },
+    );
+
+    it("a trailing dot does not turn an allowed name into a different one", async () => {
+      const { status } = await (async () => {
+        proxy = await startProxy({
+          allow: ["api.example.test"],
+          token: TOKEN,
+          listen: { port: 0 },
+          lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+        });
+        const r = await rawConnect(
+          "api.example.test.:443",
+          `Proxy-Authorization: ${auth}\r\n`,
+          proxy.endpoint,
+        );
+        r.socket.destroy();
+        return r;
+      })();
+      // Same name as the rule, and it resolves locally: refused for that reason.
+      expect(status).toBe("HTTP/1.1 403 Forbidden");
+    });
   });
 
   it("requires the per-run token", async () => {

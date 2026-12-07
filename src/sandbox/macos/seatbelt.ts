@@ -19,6 +19,9 @@ const MACH_SERVICES = [
   "com.apple.system.notification_center",
   "com.apple.logd",
   "com.apple.trustd.agent",
+  // Certificate checks for HTTPS. Without it every TLS client fails with
+  // "unable to get local issuer certificate" (seen on macOS CI).
+  "com.apple.TrustEvaluationAgent",
   "com.apple.FSEvents",
   "com.apple.SystemConfiguration.configd",
   "com.apple.diagnosticd",

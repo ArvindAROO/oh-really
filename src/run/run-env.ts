@@ -9,6 +9,12 @@ export interface RunEnvOptions {
   tmpDir: string;
   /** Proxy URL for allowlist mode; undefined when the network is off or open. */
   proxyUrl: string | undefined;
+  /**
+   * The home folder with links resolved (see `canonicalHome`). Set as $HOME
+   * on Linux and macOS, so the tool looks where the sandbox mounted it: with
+   * /home linked to /var/home, /home itself does not exist inside bwrap.
+   */
+  home?: string;
 }
 
 const PROXY_VARS = [
@@ -27,6 +33,7 @@ export function runEnvironment({
   source,
   tmpDir,
   proxyUrl,
+  home: canonicalHome,
 }: RunEnvOptions): Record<string, string> {
   const p = platform === "win32" ? path.win32 : path.posix;
   const home = (...parts: string[]) => p.join(policy.toolHome, ...parts);
@@ -53,7 +60,15 @@ export function runEnvironment({
     source,
     pass: policy.envPass,
     platform,
-    set: { TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir, ...toolHome, ...proxy, OH_REALLY: "1" },
+    set: {
+      TMPDIR: tmpDir,
+      TMP: tmpDir,
+      TEMP: tmpDir,
+      ...(canonicalHome && platform !== "win32" ? { HOME: canonicalHome } : {}),
+      ...toolHome,
+      ...proxy,
+      OH_REALLY: "1",
+    },
   });
 
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";

@@ -1,14 +1,23 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
-import { type AddressInfo, connect, type Socket } from "node:net";
+import { lookup } from "node:dns/promises";
+import { type AddressInfo, connect, isIP, type LookupFunction, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { isAllowed } from "./allowlist.js";
+import { isLocalAddress } from "./local-address.js";
 
 export interface ProxyEvent {
   host: string;
   port: number;
   allowed: boolean;
+  /** Why an allowed name was still refused: it resolved to this machine or the local network. */
+  reason?: "local-address";
 }
+
+/** Name resolution, injectable for tests. Resolves every address of `host`. */
+export type Lookup = (host: string) => Promise<{ address: string; family: number }[]>;
+
+const systemLookup: Lookup = (host) => lookup(host, { all: true });
 
 export type ProxyListen = { port: number } | { path: string };
 
@@ -25,6 +34,7 @@ export interface ProxyOptions {
   token: string;
   listen: ProxyListen;
   onEvent?: (event: ProxyEvent) => void;
+  lookup?: Lookup;
 }
 
 export interface RunningProxy {
@@ -51,10 +61,41 @@ export function startProxy(options: ProxyOptions): Promise<RunningProxy> {
     const given = Buffer.from(req.headers["proxy-authorization"] ?? "");
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
-  const decide = (host: string, port: number) => {
-    const allowed = options.allowAll === true || isAllowed(host, port, options.allow);
-    options.onEvent?.({ host, port, allowed });
-    return allowed;
+  const resolveName = options.lookup ?? systemLookup;
+  /**
+   * Decide, and pick the address to connect to. A name is resolved here and
+   * the connection goes to that exact address, so the name cannot point
+   * somewhere else a moment later (DNS rebinding). In allowlist mode a name
+   * that resolves to this machine or the local network is refused: allowing
+   * `example.com` must never open `localhost`. A rule that names an address
+   * itself (`127.0.0.1:8080`) still allows it. `--net open` through the proxy
+   * allows everything, `localhost` included, like open mode elsewhere.
+   */
+  const decide: Decide = async (host, port) => {
+    const report = (allowed: boolean, reason?: ProxyEvent["reason"]) =>
+      options.onEvent?.({ host, port, allowed, ...(reason ? { reason } : {}) });
+    if (!(options.allowAll === true || isAllowed(host, port, options.allow))) {
+      report(false);
+      return undefined;
+    }
+    const family = isIP(host);
+    if (family) {
+      report(true);
+      return [{ address: host, family }];
+    }
+    let addresses: Address[];
+    try {
+      addresses = await resolveName(host);
+    } catch {
+      report(true);
+      return null; // could not resolve: the caller answers 502
+    }
+    if (!options.allowAll && addresses.some((a) => isLocalAddress(a.address))) {
+      report(false, "local-address");
+      return undefined;
+    }
+    report(true);
+    return addresses.length ? addresses : null;
   };
 
   const open = new Set<Duplex>();
@@ -75,20 +116,13 @@ export function startProxy(options: ProxyOptions): Promise<RunningProxy> {
       return reply("407 Proxy Authentication Required\r\nProxy-Authenticate: Basic");
     const target = parseAuthority(req.url ?? "");
     if (!target) return reply("400 Bad Request");
-    if (!decide(target.host, target.port)) return reply("403 Forbidden");
-
-    const upstream: Socket = connect(target.port, target.host);
-    track(upstream);
-    let established = false;
-    upstream.once("connect", () => {
-      established = true;
-      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length > 0) upstream.write(head);
-      upstream.pipe(client);
-      client.pipe(upstream);
+    client.once("error", () => {}); // a client gone while the name resolves is not an error here
+    void decide(target.host, target.port).then((address) => {
+      if (address === undefined) return reply("403 Forbidden");
+      if (address === null) return reply("502 Bad Gateway");
+      if (client.destroyed) return;
+      tunnel(client, head, target.port, target.host, address, reply, track);
     });
-    upstream.once("error", () => (established ? client.destroy() : reply("502 Bad Gateway")));
-    client.once("error", () => upstream.destroy());
   });
 
   return new Promise((resolve, reject) => {
@@ -116,11 +150,55 @@ export function startProxy(options: ProxyOptions): Promise<RunningProxy> {
   });
 }
 
-function forwardHttp(
-  req: IncomingMessage,
-  res: ServerResponse,
-  decide: (host: string, port: number) => boolean,
+interface Address {
+  address: string;
+  family: number;
+}
+
+/**
+ * Where a request may go: the checked addresses to connect to, `undefined`
+ * when it is refused (403), or `null` when the name could not be resolved (502).
+ */
+type Decide = (host: string, port: number) => Promise<Address[] | null | undefined>;
+
+/**
+ * A `lookup` for net.connect and http.request that answers with addresses
+ * already checked, so nothing is resolved twice. Handing over all of them
+ * keeps Node's fallback between IPv6 and IPv4 (`localhost` is ::1 first on
+ * some systems).
+ */
+function pinned(addresses: Address[]): LookupFunction {
+  return (_host, options, callback) => {
+    const first = addresses[0] as Address;
+    if (options.all) callback(null, addresses);
+    else callback(null, first.address, first.family);
+  };
+}
+
+function tunnel(
+  client: Duplex,
+  head: Buffer,
+  port: number,
+  host: string,
+  addresses: Address[],
+  reply: (status: string) => void,
+  track: (s: Duplex) => void,
 ): void {
+  const upstream: Socket = connect({ host, port, lookup: pinned(addresses) });
+  track(upstream);
+  let established = false;
+  upstream.once("connect", () => {
+    established = true;
+    client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (head.length > 0) upstream.write(head);
+    upstream.pipe(client);
+    client.pipe(upstream);
+  });
+  upstream.once("error", () => (established ? client.destroy() : reply("502 Bad Gateway")));
+  client.once("error", () => upstream.destroy());
+}
+
+function forwardHttp(req: IncomingMessage, res: ServerResponse, decide: Decide): void {
   let url: URL;
   try {
     url = new URL(req.url ?? "");
@@ -129,20 +207,33 @@ function forwardHttp(
   }
   if (url.protocol !== "http:") return deny(res, 400);
   const port = Number(url.port || 80);
-  if (!decide(url.hostname, port)) return deny(res, 403);
-
-  const headers = { ...req.headers };
-  delete headers["proxy-authorization"];
-  delete headers["proxy-connection"];
-  const upstream = request(
-    { host: url.hostname, port, method: req.method, path: url.pathname + url.search, headers },
-    (up) => {
-      res.writeHead(up.statusCode ?? 502, up.headers);
-      up.pipe(res);
-    },
-  );
-  upstream.once("error", () => deny(res, 502));
-  req.pipe(upstream);
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  req.pause();
+  void decide(hostname, port).then((address) => {
+    if (address === undefined) return deny(res, 403);
+    if (address === null) return deny(res, 502);
+    const headers = { ...req.headers };
+    delete headers["proxy-authorization"];
+    delete headers["proxy-connection"];
+    // Connect to the checked addresses; the Host header still names the site.
+    const upstream = request(
+      {
+        host: hostname,
+        port,
+        method: req.method,
+        path: url.pathname + url.search,
+        headers,
+        lookup: pinned(address),
+      },
+      (up) => {
+        res.writeHead(up.statusCode ?? 502, up.headers);
+        up.pipe(res);
+      },
+    );
+    upstream.once("error", () => deny(res, 502));
+    req.pipe(upstream);
+    req.resume();
+  });
 }
 
 function deny(res: ServerResponse, status: number): void {

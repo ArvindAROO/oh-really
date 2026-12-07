@@ -173,6 +173,11 @@ push = false                        # it can commit; you push
 
 Run `oh-really explain claude` anytime to see the final rules in plain words.
 
+Two environment variables, set in your own shell. You normally need neither:
+
+- `OH_REALLY_QUIET=1` hides the banner, like `-q`.
+- `OH_REALLY_NET_OPEN=proxy` (Linux only) makes `--net open` use the proxy even on Linux 6.12 or later, so you get web traffic only. The test suite uses it to check the proxy path on new kernels. You might also set it if a tool misbehaves under `--net open` and you want to rule out the newer path. It can only reduce access, and a sandboxed tool can't set it for oh-really.
+
 ---
 
 ## FAQ

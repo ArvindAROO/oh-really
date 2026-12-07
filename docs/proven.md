@@ -11,6 +11,7 @@ Status: **proven** (seen working), **failed** (seen broken, tracked in `bugs.md`
 | W1 | Windows 10 22H2 (build 19045) | x64, Node 22.14, project on NTFS `D:` |
 | L1 | Ubuntu on WSL2 | x64, kernel 6.18.58.1-microsoft-standard-WSL2, bubblewrap 0.9.0, nvm Node |
 | M1 | macOS, GitHub Actions `macos-latest` runner | arm64 (Apple Silicon), Darwin 25.6.0, Node 22 |
+| L2 | Ubuntu, GitHub Actions `ubuntu-latest` runner | x64, kernel 7.0.0-1020-azure (Landlock ABI 8), bubblewrap 0.11.1, Node 24 |
 
 Note on L1 results dated 2026-11-26 before the relink: those runs used the same source, but launched through the Windows npm shim that WSL finds via the appended Windows PATH. Linux Node ran the build in the Windows project folder. From the relink on, `oh-really` is linked from a Linux copy (`which -a oh-really` lists the `~/.nvm` one first).
 
@@ -20,7 +21,7 @@ Note on L1 results dated 2026-11-26 before the relink: those runs used the same 
 
 | # | Behaviour | Machine | Date | Status |
 |---|---|---|---|---|
-| 1.1 | `doctor` reports a fully supported Linux as ready | L1 | 2026-11-26 | re-prove: `doctor` now starts a real sandbox and reports `--net open` (2026-12-07) |
+| 1.1 | `doctor` reports a fully supported Linux as ready, starts a program under the real sandbox and reports how `--net open` works | L2 | 2026-12-07 | proven (CI: every check ok, `--net open: full network, local sockets kept out (Landlock ABI 8)`) |
 | 1.2 | `doctor` on Windows reports every check and marks the sandbox not ready (exit 1) | W1 | 2026-11-25 | proven |
 | 1.3 | Sandboxed launch is refused on Windows, with the report, nothing started | W1 | 2026-11-25 | proven |
 | 1.4 | `doctor` with bubblewrap missing fails only the bubblewrap check | L1 | 2026-11-26 | proven |
@@ -137,7 +138,7 @@ Run from a scratch folder `~/ohr-test` with the default (strict) profile:
 |---|---|---|---|---|
 | 5.1 | Default profile: no network at all | L1 | 2026-11-26 | proven |
 | 5.2 | Allowlist: allowed host works, others blocked with an "oh really?" line | L1 | 2026-11-26 | proven |
-| 5.3 | `--net open` gives full network | L1 | 2026-11-26 | re-prove: now Landlock on Linux 6.12+, or web traffic only through the proxy on older kernels; L1 (6.18) takes the Landlock path (2026-12-07) |
+| 5.3 | `--net open` gives full network | L2 | 2026-12-07 | proven for the Landlock path (CI smoke: reaches the internet, abstract and file sockets blocked). The proxy path for kernels before 6.12 is not yet proven |
 
 - **5.1** `oh-really curl ... https://example.com`: `Could not resolve host`. The sandbox has no network and no DNS.
 - **5.2** With `example.com` allowed: `https://example.com` returned `200` through the proxy and the in-sandbox relay. `https://google.com` printed `oh really? default tried to reach google.com:443, blocked` and curl got `CONNECT tunnel failed, response 403`.
@@ -147,13 +148,13 @@ Run from a scratch folder `~/ohr-test` with the default (strict) profile:
 
 | # | Behaviour | Machine | Date | Status |
 |---|---|---|---|---|
-| 6.1 | The tool's exit code is passed through | L1 | 2026-11-26 | re-prove: exit codes for signals changed (bug 18, 2026-12-07) |
+| 6.1 | The tool's exit code is passed through | L2 | 2026-12-07 | proven (CI smoke `exit code is passed through`; signal exit codes in `test/run/spawn.test.ts` on Linux CI) |
 | 6.2 | Ctrl+C stops the tool and returns the prompt immediately | L1 | 2026-11-26 | proven |
 | 6.3 | No temp folders are left behind after a run, including after Ctrl+C | L1 | 2026-11-26 | proven |
 | 6.4 | API keys and secrets in the environment are not passed in | L1 | 2026-11-26 | proven |
 | 6.5 | The tool cannot see the user's other processes | L1 | 2026-11-26 | proven |
-| 6.6 | Saving a file by write-temp-then-rename works for a granted file in the home folder | L1 | 2026-11-26 | re-prove: copy-back rewritten (findings F2, bug 19, 2026-12-07) |
-| 6.7 | A tool's first run can create its granted config file, and it is kept | L1 | 2026-11-26 | re-prove: copy-back rewritten (findings F2, bug 19, 2026-12-07) |
+| 6.6 | Saving a file by write-temp-then-rename works for a granted file in the home folder | L2 | 2026-12-07 | proven (CI smoke `config saved by rename is kept`) |
+| 6.7 | A tool's first run can create its granted config file, and it is kept | L2 | 2026-12-07 | proven (CI smoke `first run can create its config`) |
 
 - **6.1** `oh-really bash -c 'exit 42'`: exit 42.
 - **6.2, 6.3** `oh-really sleep 30`, Ctrl+C after a second: prompt back at once. Afterwards `ls -d /tmp/oh-really-*` found nothing.

@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { BUILTIN_PROFILES_DIR } from "../policy/builtin.js";
@@ -28,7 +29,7 @@ export function prepare(
   env: Record<string, string | undefined>,
   overrides: Overrides = {},
 ): Prepared {
-  const home = homedir();
+  const home = canonicalHome(homedir());
   const dirs = appDirs({ platform: process.platform, home, env });
   const loaded = loadProfile({
     command,
@@ -40,6 +41,21 @@ export function prepare(
   const toolName = profile.tool.name ?? "default";
   const policy = resolvePolicy(profile, { cwd, home, toolHome: join(dirs.homes, toolName) });
   return { toolName, home, policy, sources: loaded.sources };
+}
+
+/**
+ * The home folder with links resolved, like every grant (`expandPath`).
+ * Fedora Silverblue and other atomic distros link /home to /var/home: left
+ * as is, grants under /var/home/me would not count as inside /home/me, so
+ * staging skipped them and bwrap emptied a home the grants never landed in
+ * (bug 9).
+ */
+export function canonicalHome(home: string): string {
+  try {
+    return realpathSync.native(home);
+  } catch {
+    return home;
+  }
 }
 
 function applyOverrides(profile: Profile, overrides: Overrides): Profile {

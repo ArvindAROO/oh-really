@@ -29,23 +29,24 @@ Each open question, and the CI check that answers it:
   - F7 leaked. The exact-name deny never matched; now changed to `sysctl-name-prefix "kern.procargs"`.
   - `--net open reaches the internet` and `allowlist: allowed host works` both failed. Allowlist mode's network rules did not change, so the cause may be shared (TLS inside the sandbox, or the CI network) rather than the F5 rule. The run showed no reason because `check` discarded output. `check` now prints the failing command's output, and on macOS the script lists the sandbox's denials from the system log. The next run should name the cause.
 
-**Done when:** the macOS and Linux CI jobs are green, someone with the Mac reruns the review's `escape-tests.sh` (in the appendix of `findings.md`), and the Landlock path has run on a 6.12+ kernel. Then `findings.md` can be deleted: everything else in it is fixed or tracked here (13 to 17).
+**Second macOS CI run (2026-12-07):** same 3 failures, now with reasons.
+- **Network:** both curls failed with `curl: (60) SSL certificate problem`. The denial log shows `deny(1) mach-lookup com.apple.TrustEvaluationAgent`: macOS checks certificates through that service. Now added to the allowed system services. The `--net open` rules themselves work (the connection reached the TLS step).
+- **F7:** still leaks with `sysctl-name-prefix`, and the log shows no sysctl denial at all, so name filters never fire on this call. The smoke script now tries several rules straight through `sandbox-exec` (`sysctl-read` exact, prefix, regex, all of `sysctl-read`, `process-info*`) and prints which one blocks it.
+- **Harmless denials seen:** `/dev/dtracehelper`, `/dev/autofs_nowait`, `~/.CFUserTextEncoding` and the global preference files. Programs carry on without them.
 
-### 13. Allowlisted names that resolve to local addresses (suspected, not tested)
+**First Linux CI run (2026-12-07, `ubuntu-latest`, kernel 7.0, Landlock ABI 8):** 39 passed, 0 failed, 1 skipped, 1 known gap.
+- **Seen working on Linux:** F2 (copy-back through a link leaks nothing, and the real config is not overwritten), F5 on the **Landlock path** (internet reachable; abstract and file sockets blocked), F7 (`/proc/<pid>/cmdline` hidden), the seccomp filter (bwrap accepts it: `doctor`'s probe and every run load it), `doctor`'s new checks, and bugs 18 and 19 (their unit tests run on Linux CI).
+- This settles the Landlock doubts: koffi reaches the syscalls inside the sandbox, and the tool inherits the restriction from Node's main thread.
+- **Still unproven on Linux:**
+  - F4: skipped, because this kernel already refuses TIOCSTI. CI can switch it back on with `sudo sysctl -w dev.tty.legacy_tiocsti=1` before the smoke test.
+  - The **proxy path** of `--net open` (kernels before 6.12, e.g. Ubuntu 24.04 and Debian 12) has not run anywhere: this runner is new enough for Landlock.
 
-**Found:** 2026-11-27, security review, "not covered".
-**Where:** `src/net/proxy.ts`. The proxy resolves names on the host and connects to whatever address comes back.
-**Severity:** medium. If an allowed name resolves to `127.0.0.1` or a private address (DNS rebinding, or a hostile DNS answer), an allowlisted tool can reach services on the user's machine or local network.
+**Added for the next run (2026-12-07):**
+- CI switches `dev.tty.legacy_tiocsti` on before the smoke test, so the F4 check runs instead of skipping.
+- `OH_REALLY_NET_OPEN=proxy` forces the proxy path, and the Linux smoke test runs the `--net open` checks through it as well: internet reachable, the "limited to web traffic" notice, sockets blocked, plain TCP refused. A plain-TCP check also proves that `--net open` on macOS and with Landlock is more than web traffic.
+- The three cases from the review's `escape-tests.sh` that were missing: the `exec 3<file` trick, listing a home folder, and AppleScript `do shell script` (macOS). With these, macOS CI covers that script, and no manual Mac rerun is needed.
 
-**Fix plan:** test first with a name the test resolves to 127.0.0.1. Then refuse loopback, link-local and private addresses after resolving, unless the rule names that address itself. Under `--net open` on older Linux kernels the proxy allows everything, and reaching `localhost` there is by design (README).
-
-### 14. Allowlist rules and IP-literal hosts (not tested)
-
-**Found:** 2026-11-27, security review, "not covered".
-**Where:** `isAllowed` in `src/net/allowlist.ts`, `parseAuthority` in `src/net/proxy.ts`.
-Rules are compared as strings after `new URL` has normalised the request. Unknown: whether `2130706433`, `0x7f.1`, `[::ffff:127.0.0.1]` and similar spellings of one address can match, or slip past, a rule written another way.
-
-**Fix plan:** table-driven tests of odd IP spellings against rules, then normalise both sides the same way.
+**Done when:** the macOS and Linux CI jobs are green, F7 and F4 show `ok` (not `skip`), and the forced proxy checks pass. Then `findings.md` can be deleted: everything else in it is fixed or tracked here (15 to 17).
 
 ### 15. Other users on a Mac can connect to the proxy port (not tested)
 
@@ -64,23 +65,30 @@ Both backends hide paths, not files. oh-really warns when a hidden file has more
 - macOS 12 to 15 with the F1 fix: the review ran on macOS 26 (Darwin 25).
 - Windows: no sandbox backend yet.
 
-### 9. The home folder itself is never canonicalised (suspected, not reproduced)
-
-**Found:** 2026-11-26, by reasoning from bugs 6 and 7. Not yet seen on a real machine.
-**Where:** `prepare` in `src/run/prepare.ts` (home from `os.homedir()`), used by `stageIn` and as the bwrap home mount point.
-**Severity:** medium on the affected systems. Granted files under home would not be staged, so saving settings breaks again (bug 5), and grants could be mounted at a path the tool never uses.
-
-Grants are canonicalised (`expandPath`), but the home folder they are compared against is not. Where home sits behind a link, the two disagree:
-
-- Fedora Silverblue/Kinoite and other "atomic" distros: `/home` -> `/var/home`
-- Windows, when the profile path is in short form (as in bug 6); not reachable until the Windows backend exists, like bug 7
-
-Then `stageIn` sees `/var/home/me/.claude.json` as outside `/home/me` and skips it. bwrap empties `/home/me` while the grants land under `/var/home/me`, and the tool, following `$HOME`, looks in `/home/me`.
-
-**Fix plan:** test first (fake home behind a link, using a junction on Windows), then canonicalise home once in `prepare` and use that everywhere: staging, bwrap's home mount, and `$HOME` inside the sandbox. Verify on a Silverblue VM or toolbox before marking it fixed.
-
 ## Fixed
 
+### 14. Unusual spellings of an IP address versus allowlist rules
+
+**Found:** 2026-11-27, security review, "not covered". **Checked:** 2026-12-07, tests in `test/net/proxy.test.ts` ("unusual spellings of an IP address").
+No bug: the proxy normalises every request with the URL parser before checking rules, so `2130706433`, `0x7f.1`, `0177.0.0.1`, `127.1` and `[::ffff:127.0.0.1]` all become one address. None slips past an allowlist of names, and each matches a rule that names `127.0.0.1`, since it is the same address. A trailing dot on a name is stripped before matching.
+
+### 13. Allowlisted names that resolved to local addresses were reachable
+
+**Found:** 2026-11-27, security review, "not covered". **Fixed:** 2026-12-07, tests in `test/net/local-address.test.ts` and `test/net/proxy.test.ts` ("names that resolve to this machine or the local network").
+**Severity:** medium. If an allowed name resolved to `127.0.0.1`, a private address or `169.254.169.254` (DNS rebinding, or a hostile DNS answer), an allowlisted tool could reach services on the user's machine, local network or cloud metadata service.
+
+**Fix:** the proxy resolves the name itself and refuses it in allowlist mode if any address is loopback, private, link-local, carrier-grade NAT, multicast or "this host" (Node's `net.BlockList`). It then connects to exactly the addresses it checked, so the name cannot resolve differently a moment later. A rule that names an address itself (`127.0.0.1:8080`) still allows it. The "oh really?" line says the name pointed to this machine or the local network. Under `--net open` through the proxy everything stays allowed, `localhost` included, by design.
+
+The tests also caught a fallback bug in the first version: `localhost` resolves to `::1` before `127.0.0.1` on some systems, and only the first address was tried. All checked addresses are now handed to the connection, which tries each in turn as Node normally does.
+
+### 9. The home folder was never canonicalised
+
+**Found:** 2026-11-26, by reasoning from bugs 6 and 7. **Fixed:** 2026-12-07, tests in `test/run/prepare.test.ts` (a home behind a junction, so it runs on every OS) and `test/run/run-env.test.ts`. Not yet run on Fedora Silverblue itself.
+**Severity:** medium on the affected systems (Fedora Silverblue and other atomic distros link `/home` to `/var/home`).
+
+Grants were canonicalised but the home folder was not, so a granted `~/.claude.json` resolved to `/var/home/me/.claude.json`, which staging saw as outside `/home/me` and skipped.
+
+**Fix:** `prepare` resolves links in the home folder once (`canonicalHome`), and that path is used everywhere: grant expansion, staging, bwrap's home mount and `$HOME` inside the sandbox on Linux and macOS. `/home` itself does not exist inside bwrap, so the tool must be told the resolved path.
 ### 19. Saving settings back made token files readable by other users
 
 **Found:** 2026-12-07, code review. **Fixed:** 2026-12-07, tests in `test/run/stage.test.ts` ("stageOut keeps file permissions", Linux and macOS CI).
@@ -99,7 +107,7 @@ On Linux, granted settings files are copied back after the run by write-temp-the
 ### 11. Running a tool by a relative path (`oh-really ./tool`) breaks the Linux sandbox
 
 **Found:** 2026-11-26, CI `ubuntu-latest` smoke test. The two config-save checks failed: they start a fake `claude` as `./bin/claude`. The same test run by hand with an absolute path had passed (`proven.md` 6.6, 6.7).
-**Fixed in code:** 2026-11-26, tests in `test/run/executable.test.ts` and `test/sandbox/bwrap.test.ts`. **Awaiting a green Linux CI run.**
+**Fixed:** 2026-11-26, tests in `test/run/executable.test.ts` and `test/sandbox/bwrap.test.ts`. **Verified** 2026-12-07 by the green Linux CI run (smoke checks `first run can create its config` and `config saved by rename is kept` start the tool as `./bin/claude`).
 **Severity:** high. Any tool started by a relative path (`./script`, `bin/tool`, a relative PATH entry like `node_modules/.bin`) could get a broken system folder.
 
 **Why:** `findExecutable` returned a relative command unchanged, so `execRoots` granted its folder as `./bin`. bubblewrap resolves a mount's *source* from its own working folder but its *target* from the sandbox root, so `--ro-bind-try ./bin ./bin` mounted the tool's folder **over the sandbox's `/bin`**. The fake tool's `#!/bin/sh` then had no shell.

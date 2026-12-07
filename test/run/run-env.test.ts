@@ -20,6 +20,29 @@ const source = {
   HTTPS_PROXY: "http://corp:3128",
 };
 
+describe("runEnvironment $HOME (bug 9)", () => {
+  const base = { policy, source, tmpDir: "/t", proxyUrl: undefined };
+
+  it("points $HOME at the home folder with links resolved, where the sandbox mounts it", () => {
+    const env = runEnvironment({ ...base, platform: "linux", home: "/var/home/me" });
+    expect(env.HOME).toBe("/var/home/me");
+  });
+
+  it("keeps the inherited $HOME when no home is given", () => {
+    expect(runEnvironment({ ...base, platform: "linux" }).HOME).toBe("/home/me");
+  });
+
+  it("does not set HOME on Windows", () => {
+    const env = runEnvironment({
+      ...base,
+      platform: "win32",
+      source: { Path: "C:\\x" },
+      home: "C:\\Users\\me",
+    });
+    expect(env.HOME).toBeUndefined();
+  });
+});
+
 describe("runEnvironment", () => {
   const env = runEnvironment({
     policy,

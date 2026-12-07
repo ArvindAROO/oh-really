@@ -79,9 +79,14 @@ export async function launch(options: LaunchOptions): Promise<number> {
   const { toolName, home, policy: requested } = prepare(executable, options.cwd, env, options);
   // --net open on Linux: Landlock where the kernel can keep abstract sockets
   // out of the shared network, otherwise the proxy with every host allowed.
+  // OH_REALLY_NET_OPEN=proxy forces the proxy path, so it can be tested on
+  // kernels new enough for Landlock. It can only take access away, and it is
+  // read from the user's shell before the sandbox exists: a tool cannot set it.
   const openNetwork =
     process.platform === "linux" && requested.network.mode === "open" && facts.linux
-      ? linuxOpenNetwork(facts.linux)
+      ? env.OH_REALLY_NET_OPEN === "proxy"
+        ? "proxy"
+        : linuxOpenNetwork(facts.linux)
       : undefined;
   if (openNetwork === "proxy") {
     options.stderr.write(
@@ -114,7 +119,9 @@ export async function launch(options: LaunchOptions): Promise<number> {
         onEvent: (e) => {
           if (!e.allowed)
             options.stderr.write(
-              `oh really? ${toolName} tried to reach ${e.host}:${e.port}, blocked\n`,
+              e.reason === "local-address"
+                ? `oh really? ${toolName} tried to reach ${e.host}:${e.port}, which points to this machine or the local network, blocked\n`
+                : `oh really? ${toolName} tried to reach ${e.host}:${e.port}, blocked\n`,
             );
         },
       });
@@ -129,6 +136,7 @@ export async function launch(options: LaunchOptions): Promise<number> {
       source: env,
       tmpDir,
       proxyUrl,
+      home,
     });
     const systemReadOnly = [
       ...(SYSTEM_READ_ONLY[process.platform] ?? []),

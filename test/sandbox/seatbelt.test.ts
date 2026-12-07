@@ -71,6 +71,11 @@ describe("buildSeatbeltProfile", () => {
     expect(deny).toBeGreaterThan(profile.indexOf("(allow sysctl-read)"));
   });
 
+  it("lets TLS clients check certificates (regression: curl failed with error 60 on macOS CI)", () => {
+    expect(profile).toContain(`(global-name "com.apple.TrustEvaluationAgent")`);
+    expect(profile).toContain(`(global-name "com.apple.trustd.agent")`);
+  });
+
   it("lets dyld read the root folder itself, but nothing below it", () => {
     expect(profile).toContain(`(allow file-read* (literal "/"))`);
     expect(profile).not.toContain(`(subpath "/")`);

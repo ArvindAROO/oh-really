@@ -34,6 +34,12 @@ jobs:
         # Windows has no sandbox backend yet, so doctor exits 1 there by design.
         continue-on-error: ${{ runner.os == 'Windows' }}
         run: node dist/cli/main.js doctor
+      - name: Allow TIOCSTI so the terminal injection check (F4) really runs
+        # Newer kernels refuse TIOCSTI for everyone, and the smoke check then
+        # has nothing to compare against and skips. Older kernels have no
+        # such setting and allow it already.
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w dev.tty.legacy_tiocsti=1 || true
       - name: Sandbox smoke test
         if: runner.os != 'Windows'
         # Must pass on both. Known, documented gaps print "gap" without failing.
