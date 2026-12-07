@@ -65,9 +65,9 @@ describe("buildSeatbeltProfile", () => {
   });
 
   it("hides other processes' arguments, after the general sysctl allow so the deny wins", () => {
-    const deny = profile.indexOf(
-      `(deny sysctl-read (sysctl-name "kern.procargs") (sysctl-name "kern.procargs2"))`,
-    );
+    // A prefix, since lookups by number carry the pid on the end of the name.
+    const deny = profile.indexOf(`(deny sysctl-read (sysctl-name-prefix "kern.procargs"))`);
+    expect(deny).toBeGreaterThan(-1);
     expect(deny).toBeGreaterThan(profile.indexOf("(allow sysctl-read)"));
   });
 

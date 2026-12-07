@@ -23,6 +23,12 @@ Each open question, and the CI check that answers it:
 | F2: copy-back never follows links | Does it hold on a real Linux file system? | Unit tests in `test/run/stage.test.ts` (Linux and macOS CI), plus smoke `a link left in place of a granted file does not leak its target (F2)` |
 | F8: smoke checks need proof the sandbox ran | | Every `blocked` check fails with "the sandbox did not run" if the marker is missing |
 
+**First macOS CI run (2026-12-07):** 32 passed, 3 failed, 1 known gap.
+- **Seen working on macOS:** F1 (the sandbox starts; `doctor`'s new probe passes), F2, F4, F5 for socket files (blocked with the network off and with `--net open`), F8 (every `blocked` check saw its marker), and all the reading, writing, hidden-path, process and environment checks.
+- **Failed:**
+  - F7 leaked. The exact-name deny never matched; now changed to `sysctl-name-prefix "kern.procargs"`.
+  - `--net open reaches the internet` and `allowlist: allowed host works` both failed. Allowlist mode's network rules did not change, so the cause may be shared (TLS inside the sandbox, or the CI network) rather than the F5 rule. The run showed no reason because `check` discarded output. `check` now prints the failing command's output, and on macOS the script lists the sandbox's denials from the system log. The next run should name the cause.
+
 **Done when:** the macOS and Linux CI jobs are green, someone with the Mac reruns the review's `escape-tests.sh` (in the appendix of `findings.md`), and the Landlock path has run on a 6.12+ kernel. Then `findings.md` can be deleted: everything else in it is fixed or tracked here (13 to 17).
 
 ### 13. Allowlisted names that resolve to local addresses (suspected, not tested)

@@ -16,6 +16,7 @@ set -u
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 ohr() { node "$repo/dist/cli/main.js" -q "$@"; }
 os="$(uname)"
+started="$(date '+%Y-%m-%d %H:%M:%S')"
 have() { command -v "$1" >/dev/null 2>&1; }
 
 work="$(mktemp -d)"
@@ -25,7 +26,8 @@ sockdir="$(mktemp -d /tmp/ohrs.XXXX)"
 pids=()
 cleanup() {
   # ${a[@]+...}: bash 3.2 (macOS) treats an empty array as unbound under set -u.
-  for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null; done
+  # wait after kill: otherwise bash prints "Terminated: 15 ..." for each one.
+  for p in ${pids[@]+"${pids[@]}"}; do { kill "$p" && wait "$p"; } 2>/dev/null; done
   rm -rf "$work" "$sockdir"
 }
 trap cleanup EXIT
@@ -45,9 +47,15 @@ bad() { echo "FAIL  $1"; fail=$((fail + 1)); }
 skipped() { echo "skip  $1 ($2)"; skip=$((skip + 1)); }
 
 check() {
-  local name="$1"
+  local name="$1" out
   shift
-  if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi
+  if out="$("$@" 2>&1)"; then
+    ok "$name"
+  else
+    bad "$name"
+    # Show why, so a CI log answers the question without a rerun.
+    [ -n "$out" ] && head -5 <<<"$out" | sed 's/^/        | /'
+  fi
 }
 
 # sandboxed <snippet> [oh-really flags...]: run a bash snippet in the sandbox after the marker.
@@ -318,6 +326,18 @@ if [ ! -e "$HOME/.claude.json" ]; then
   rm -f "$HOME/.claude.json" "$key"
 else
   skipped "config save checks" "a real ~/.claude.json exists"
+fi
+
+# On failure, show what the macOS sandbox refused during this run. Seatbelt
+# logs every denial ("deny(1) network-outbound /private/var/run/..."), which
+# names the missing rule directly.
+if [ "$fail" -gt 0 ] && [ "$os" = Darwin ]; then
+  echo
+  echo "Sandbox denials during this run (last 80):"
+  log show --start "$started" --style compact \
+    --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' 2>/dev/null |
+    grep -E 'deny\(' | grep -vE 'file-read-data .*/(oh-really-smoke|ohr-smoke|outside)' |
+    sed -E 's/^[0-9-]+ [0-9:.]+ +//' | tail -80 | sed 's/^/  /'
 fi
 
 echo

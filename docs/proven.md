@@ -25,7 +25,7 @@ Note on L1 results dated 2026-11-26 before the relink: those runs used the same 
 | 1.3 | Sandboxed launch is refused on Windows, with the report, nothing started | W1 | 2026-11-25 | proven |
 | 1.4 | `doctor` with bubblewrap missing fails only the bubblewrap check | L1 | 2026-11-26 | proven |
 | 1.5 | Sandboxed launch is refused when bubblewrap is missing | L1 | 2026-11-26 | proven |
-| 1.6 | `doctor` reports a supported macOS as ready | M1 | 2026-11-26 | checks only; `doctor` said ready while every run crashed (see note) |
+| 1.6 | `doctor` reports a supported macOS as ready, and starts a program under the real profile | M1 | 2026-12-07 | proven (CI smoke: `doctor reports ready (and starts a program in the sandbox)`, `can write, read and delete inside the project`) |
 
 **1.1** `oh-really doctor`:
 ```
