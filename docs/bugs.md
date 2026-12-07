@@ -4,21 +4,27 @@ Open issues found during development. Fix each one test-first, then move it to "
 
 ## Open
 
-### 20. macOS: a sandboxed tool can read the command lines of your other processes (F7)
+### 20. macOS: a sandboxed tool can read your other processes' command lines, and on some Macs their environment (F7)
 
-**Found:** 2026-11-27, security review F7. **Status:** no fix found yet; the next macOS CI run decides.
-**Severity:** medium. Tokens passed as arguments (`--token=...`, `mysql -pSECRET`, `curl -H "Authorization: ..."`) in any of your processes can be read with one `sysctl(KERN_PROCARGS2)` call. `ps` itself is refused (setuid). The review saw no environment variables exposed on macOS 26; the smoke test now checks that too. Linux is not affected (private PID namespace, proven on CI).
+**Found:** 2026-11-27, security review F7. **Status:** won't fix (no Seatbelt rule can stop it), documented in the README FAQ (2026-12-07). One question left for a real Mac, below.
+**Severity:** medium, high where secrets live in the environment. One `sysctl(KERN_PROCARGS2)` call returns another process's arguments (`--token=...`, `mysql -pSECRET`) and, on the CI runner, its starting environment too, so API keys exported in your shell are readable. `ps` itself is refused (setuid). Linux is not affected (private PID namespace, proven on CI).
 
-**Tried, on macOS CI:**
-- `(deny sysctl-read (sysctl-name "kern.procargs2"))`, `sysctl-name-prefix "kern.procargs"` and `sysctl-name-regex #"procargs"`: leak. Name filters never match this call.
-- `(deny process-info*)`, `(target others)` and `process-info-pidinfo`: leak.
-- `(deny sysctl-read)`: Python broke before reaching the call, so no answer.
+**Environment:** the review's Mac (macOS 26) did not return it; the CI runner (`macos-latest`, Darwin 25.6) does (smoke check `cannot read another process's environment (F7)`, fourth macOS run). Unknown why they differ; System Integrity Protection is a guess. **Open question:** does it leak on an ordinary Mac? `npm run smoke` on a real Mac answers it.
 
-**Next (in `scripts/smoke.sh`, runs when the F7 check fails):** deny every sysctl read, then allow back every read that has a name (`sysctl-name-regex #"."`) or a list of known prefixes. The script prints whether the call stays blocked, whether Python, Node and curl still work under each rule, and which name the sandbox logs for the denied call.
+**Every rule tried on macOS CI leaks or breaks programs:**
+| Rule | KERN_PROCARGS2 | Python / Node / curl |
+|---|---|---|
+| `(deny sysctl-read (sysctl-name "kern.procargs2"))`, `sysctl-name-prefix "kern.procargs"`, `sysctl-name-regex #"procargs"` | leaks | work |
+| `(deny process-info*)`, `(target others)`, `process-info-pidinfo` | leaks | work |
+| `(deny sysctl-read)` | Python breaks first | Node aborts |
+| deny all sysctl reads, allow back any name (`sysctl-name-regex #"."`) | leaks | work |
+| deny all sysctl reads, allow back `kern.`, `hw.`, `machdep.`, `vm.`, `net.`, `security.`, `user.`, `sysctl.` | leaks | work |
 
-**If one works:** put it in `buildSeatbeltProfile` with a unit test; the F7 smoke check turns `ok`.
-**If none works:** won't fix, documented in the README FAQ: never pass secrets as command-line arguments while a sandboxed tool runs.
+The sandbox logged only ordinary names when everything was denied (`hw.ncpu`, `kern.osproductversion`, `kern.hostname` and so on), never one for this call. Name rules either never see the call or see it under a name that ordinary programs need too.
 
+**What would fix it, and why not:** running the tool as a different user (needs root, against the project's rules), or an Endpoint Security extension (needs Apple's entitlement and a signed system extension).
+
+**Smoke test:** on macOS both F7 checks are `known_gap` (2026-12-07): they print `gap` without failing CI, and would flip to `ok` if a future macOS blocks the call. The environment check prints a note instead when the Mac does not return the environment at all. On Linux the F7 check is still a real `blocked` check.
 ### 21. Code planted in `.git/` or project files runs later, outside the sandbox (F3)
 
 **Found:** 2026-11-27, security review F3. **Status:** won't fix (decided 2026-12-07), documented in the README FAQ.
