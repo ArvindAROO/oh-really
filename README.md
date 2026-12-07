@@ -108,6 +108,8 @@ oh-really --rw ../other-repo claude  # allow one extra folder
 oh-really --yolo claude              # all guards down
 ```
 
+`--net open` opens the network and nothing else. The tool can reach any address, including services on `localhost`, but local sockets such as Docker's, ssh-agent's or your X11 display stay out of reach, and the folder rules do not change. On Linux older than 6.12 the kernel can't keep those sockets out of a shared network, so `--net open` goes through a proxy instead and is limited to web traffic (HTTP and HTTPS). `oh-really doctor` tells you which one you get.
+
 ---
 
 ## Promises
@@ -189,6 +191,14 @@ Partly. A tool still has its own credentials (it needs them to work), but the ne
 
 **Do I need to configure anything?**
 No. Sensible defaults ship for popular tools. You can tweak them per tool or per project if you want.
+
+**What can't it protect against?**
+A few things, on purpose or because no sandbox can:
+
+- **Hard links.** oh-really hides and blocks _paths_. A hard link is the same file under a second name, so a link that already exists inside the project reads its file even when that file sits outside the project or is `hidden`. The tool can't create new ones; it can only use links that were there before the run. oh-really warns when a hidden file has other names. pnpm hard-links `node_modules` to a shared store by default, so a tool that edits a package there changes it in your other projects too. Set `package-import-method = copy` in `.npmrc` to avoid that.
+- **File details on macOS.** A tool can't read or list files outside the project, but it can check whether a path exists and see its size and dates (for example, whether `~/.aws/credentials` exists). On Linux, paths outside the sandbox don't exist at all.
+- **Project files that run code later.** Anything the tool writes in your project is yours to review: git hooks and config, `package.json` scripts, `Makefile`, `.envrc`, editor tasks. These run with your full rights when _you_ use them.
+- **Local services under `--net open`.** Open means the whole network, including services listening on `localhost` (a local database, a dev server).
 
 ---
 

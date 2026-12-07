@@ -1,19 +1,29 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { type RunningProxy, startProxy } from "../net/proxy.js";
-import { evaluate, type Facts, type Report } from "../platform/evaluate.js";
+import { evaluate, type Facts, linuxOpenNetwork, type Report } from "../platform/evaluate.js";
 import { gatherFacts } from "../platform/facts.js";
 import type { SandboxPolicy } from "../policy/resolve.js";
 import { buildBwrapArgs } from "../sandbox/linux/bwrap.js";
+import { encode, tiocstiFilter } from "../sandbox/linux/seccomp.js";
 import { buildSeatbeltProfile } from "../sandbox/macos/seatbelt.js";
 import { pathKind } from "../sandbox/path-kind.js";
 import { SYSTEM_READ_ONLY } from "../sandbox/system-paths.js";
 import { execRoots, findExecutable } from "./executable.js";
 import { type Overrides, prepare } from "./prepare.js";
+import { hiddenWithHardLinks } from "./hard-links.js";
 import { runEnvironment } from "./run-env.js";
 import { spawnInherit } from "./spawn.js";
 import { type Staged, stageIn, stageOut } from "./stage.js";
@@ -49,11 +59,12 @@ export interface LaunchOptions extends Overrides {
 const RELAY_PORT = 3128;
 const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const RELAY_MAIN = fileURLToPath(new URL("../net/relay-main.js", import.meta.url));
+const LANDLOCK_MAIN = fileURLToPath(new URL("../sandbox/linux/landlock-main.js", import.meta.url));
 
 /** Run a command under oh-really and resolve with its exit code. */
 export async function launch(options: LaunchOptions): Promise<number> {
   const env = options.env ?? process.env;
-  const executable = findExecutable(options.command, env, process.platform, options.cwd);
+  const executable = findExecutable(options.command, env, options.cwd);
   if (!executable) throw new CommandNotFoundError(options.command);
 
   if (options.yolo) {
@@ -61,20 +72,43 @@ export async function launch(options: LaunchOptions): Promise<number> {
     return spawnInherit(executable, options.args, { cwd: options.cwd, env });
   }
 
-  const report = evaluate(options.facts ?? gatherFacts(options.cwd));
+  const facts = options.facts ?? gatherFacts(options.cwd);
+  const report = evaluate(facts);
   if (!report.supported || !report.backend) throw new NotSupportedError(report);
 
-  const { toolName, home, policy } = prepare(executable, options.cwd, env, options);
+  const { toolName, home, policy: requested } = prepare(executable, options.cwd, env, options);
+  // --net open on Linux: Landlock where the kernel can keep abstract sockets
+  // out of the shared network, otherwise the proxy with every host allowed.
+  const openNetwork =
+    process.platform === "linux" && requested.network.mode === "open" && facts.linux
+      ? linuxOpenNetwork(facts.linux)
+      : undefined;
+  if (openNetwork === "proxy") {
+    options.stderr.write(
+      "oh-really: this kernel cannot keep local sockets out of a shared network, so '--net open' is limited to web traffic (HTTP and HTTPS). Linux 6.12 or later lifts this; run 'oh-really doctor' for details.\n",
+    );
+  }
+  const policy: SandboxPolicy =
+    openNetwork === "proxy"
+      ? { ...requested, network: { mode: "allowlist", allow: [] } }
+      : requested;
   mkdirSync(policy.toolHome, { recursive: true });
+  for (const { path, links } of hiddenWithHardLinks(policy.hidden)) {
+    options.stderr.write(
+      `oh-really: warning: hidden file ${relative(policy.cwd, path) || path} has ${links} hard links; another name for it can still be read\n`,
+    );
+  }
   const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "oh-really-")));
 
   let proxy: RunningProxy | undefined;
   let staged: Staged | undefined;
+  let seccompFd: number | undefined;
   try {
     const token = randomBytes(16).toString("hex");
     if (policy.network.mode === "allowlist") {
       proxy = await startProxy({
         allow: policy.network.allow,
+        allowAll: openNetwork === "proxy",
         token,
         listen: process.platform === "linux" ? { path: join(tmpDir, "proxy.sock") } : { port: 0 },
         onEvent: (e) => {
@@ -112,6 +146,7 @@ export async function launch(options: LaunchOptions): Promise<number> {
         grants: policy.readWrite,
       });
     }
+    if (process.platform === "linux") seccompFd = openSeccompFilter(tmpDir);
     const plan = planSandbox({
       staged,
       policy,
@@ -121,12 +156,25 @@ export async function launch(options: LaunchOptions): Promise<number> {
       tmpDir,
       systemReadOnly,
       proxy,
+      landlock: openNetwork === "landlock",
     });
-    return await spawnInherit(plan.file, plan.args, { cwd: policy.cwd, env: childEnv });
+    return await spawnInherit(plan.file, plan.args, {
+      cwd: policy.cwd,
+      env: childEnv,
+      extraFds: seccompFd === undefined ? [] : [seccompFd],
+    });
   } finally {
+    if (seccompFd !== undefined) closeSync(seccompFd);
     try {
       // Copy saved settings back before the staging folder is deleted.
-      if (staged) stageOut(staged);
+      if (staged) {
+        const { skipped } = stageOut(staged);
+        for (const path of skipped) {
+          options.stderr.write(
+            `oh really? ${toolName} left a link or special file at ~/${relative(join(tmpDir, "home"), path)}, not copied back\n`,
+          );
+        }
+      }
     } finally {
       await proxy?.close();
       rmSync(tmpDir, { recursive: true, force: true });
@@ -144,6 +192,8 @@ interface PlanInput {
   proxy: RunningProxy | undefined;
   /** Linux only: files copied into a private home instead of being mounted. */
   staged: Staged | undefined;
+  /** Linux --net open: start the tool through landlock-main.js. */
+  landlock: boolean;
 }
 
 function planSandbox(input: PlanInput): { file: string; args: string[] } {
@@ -162,7 +212,9 @@ function planSandbox(input: PlanInput): { file: string; args: string[] } {
     const proxySocket = proxy && "path" in proxy.endpoint ? proxy.endpoint.path : undefined;
     const inner = proxySocket
       ? [process.execPath, RELAY_MAIN, proxySocket, String(RELAY_PORT), "--", executable, ...args]
-      : [executable, ...args];
+      : input.landlock
+        ? [process.execPath, LANDLOCK_MAIN, "--", executable, ...args]
+        : [executable, ...args];
     const stagedPaths = new Set(input.staged?.entries.map((e) => e.real));
     const bwrapArgs = buildBwrapArgs(
       { ...policy, readWrite: policy.readWrite.filter((p) => !stagedPaths.has(p)) },
@@ -174,6 +226,7 @@ function planSandbox(input: PlanInput): { file: string; args: string[] } {
         proxySocket,
         resolvConf: realResolvConf(),
         emptyFile: emptyFileIn(input.tmpDir),
+        seccompFd: SECCOMP_CHILD_FD,
         kindOf: pathKind,
       },
       inner[0] ?? executable,
@@ -182,6 +235,16 @@ function planSandbox(input: PlanInput): { file: string; args: string[] } {
     return { file: "bwrap", args: bwrapArgs };
   }
   throw new Error(`no sandbox backend for ${process.platform}`);
+}
+
+/** The seccomp filter is the first extra descriptor, so bwrap sees it as fd 3. */
+const SECCOMP_CHILD_FD = 3;
+
+/** Write the seccomp filter (see sandbox/linux/seccomp.ts) and open it for bwrap. */
+function openSeccompFilter(dir: string): number {
+  const path = join(dir, "seccomp.bpf");
+  writeFileSync(path, encode(tiocstiFilter()), { mode: 0o400 });
+  return openSync(path, "r");
 }
 
 /** Create the empty file that covers hidden files (see BwrapExtras.emptyFile). */

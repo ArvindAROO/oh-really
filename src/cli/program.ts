@@ -91,7 +91,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     .option("-q, --quiet", "do not print the oh-really banner")
     .action((tool: string) => {
       showBanner();
-      const command = findExecutable(tool, process.env, process.platform, io.cwd) ?? tool;
+      const command = findExecutable(tool, process.env, io.cwd) ?? tool;
       const { toolName, policy, sources } = prepare(command, io.cwd, process.env);
       io.stdout.write(formatExplain(toolName, policy, sources));
     });
@@ -102,7 +102,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     .option("-q, --quiet", "do not print the oh-really banner")
     .action(() => {
       showBanner();
-      const report = evaluate(gatherFacts(io.cwd));
+      const report = evaluate(gatherFacts(io.cwd, { probe: true }));
       io.stdout.write(formatReport(report));
       exitCode = report.supported ? 0 : 1;
     });

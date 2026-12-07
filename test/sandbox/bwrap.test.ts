@@ -22,6 +22,7 @@ const extra: BwrapExtras = {
   tmpDir: "/tmp/ohr-1",
   proxySocket: "/tmp/ohr-1/proxy.sock",
   emptyFile: "/tmp/ohr-1/empty",
+  seccompFd: 3,
   kindOf: (p) => (p.endsWith("secrets") ? "dir" : "file"),
 };
 
@@ -35,6 +36,12 @@ describe("buildBwrapArgs", () => {
   it("isolates everything and dies with oh-really", () => {
     expect(args).toEqual(expect.arrayContaining(["--unshare-all", "--die-with-parent"]));
     expect(args).not.toContain("--share-net");
+  });
+
+  it("loads the seccomp filter that blocks terminal injection, without detaching the terminal", () => {
+    expect(args[args.indexOf("--seccomp") + 1]).toBe("3");
+    expect(args.indexOf("--seccomp")).toBeLessThan(args.indexOf("--"));
+    expect(args).not.toContain("--new-session");
   });
 
   it("ends with the command after --", () => {

@@ -2,13 +2,14 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
-  renameSync,
+  type Stats,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
+import writeFileAtomic from "write-file-atomic";
 
 export interface StageOptions {
   /** The user's real home folder. */
@@ -44,7 +45,7 @@ export function stageIn({ realHome, stagedHome, grants }: StageOptions): Staged 
   for (const real of grants) {
     const rel = relative(realHome, real);
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
-    const kind = kindOf(real);
+    const kind = hostKindOf(real);
     if (kind === "dir") continue;
 
     const staged = join(stagedHome, rel);
@@ -59,19 +60,49 @@ export function stageIn({ realHome, stagedHome, grants }: StageOptions): Staged 
   return { entries };
 }
 
+export interface StageOutResult {
+  /** Real paths written. */
+  written: string[];
+  /**
+   * Staged paths left as they were because they were not a regular file or
+   * folder (links, FIFOs, sockets, devices). Copying one back would follow it
+   * on the host, outside the sandbox.
+   */
+  skipped: string[];
+}
+
 /**
- * Copy changes back to the real home. Returns the real paths written.
+ * Copy changes back to the real home.
  * A copy the tool deleted is never turned into a deletion of the real file.
  * Changes made outside the sandbox during the run are overwritten (by design).
+ *
+ * This runs on the host, outside the sandbox, on paths the tool controlled,
+ * so nothing here may follow a link: everything is checked with lstat, and
+ * only regular files and folders are copied.
  */
-export function stageOut({ entries }: Staged): string[] {
+export function stageOut({ entries }: Staged): StageOutResult {
   const written: string[] = [];
+  const skipped: string[] = [];
   for (const { real, staged, original } of entries) {
     const kind = kindOf(staged);
     if (kind === "missing") continue;
+    if (kind === "other") {
+      skipped.push(staged);
+      continue;
+    }
     if (kind === "dir") {
       if (original !== undefined) continue; // was a file; a folder in its place is not copied back
-      cpSync(staged, real, { recursive: true });
+      if (existsSync(real)) continue; // appeared on the host during the run; never merge into it
+      cpSync(staged, real, {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+        filter: (src) => {
+          if (kindOf(src) !== "other") return true;
+          skipped.push(src);
+          return false;
+        },
+      });
       written.push(real);
       continue;
     }
@@ -80,17 +111,45 @@ export function stageOut({ entries }: Staged): string[] {
     atomicWrite(real, content);
     written.push(real);
   }
-  return written;
+  return { written, skipped };
 }
 
+/**
+ * Settings files often hold login tokens, so a new one is private to the
+ * user. The tool cannot choose this: it only controlled its staged copy.
+ */
+const NEW_FILE_MODE = 0o600;
+
+/**
+ * Replace the real file by write-temp-then-rename (write-file-atomic). An
+ * existing file keeps its permissions and owner: a fresh temp file would get
+ * default permissions, usually 0644, and make a 0600 token file readable by
+ * every user on the machine. A real file that is a link the user made
+ * (dotfile managers) is written through, so the link survives.
+ */
 function atomicWrite(path: string, content: Buffer): void {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.oh-really-${process.pid}.tmp`;
-  writeFileSync(tmp, content);
-  renameSync(tmp, path);
+  writeFileAtomic.sync(path, content, existsSync(path) ? {} : { mode: NEW_FILE_MODE });
 }
 
-function kindOf(path: string): "file" | "dir" | "missing" {
+/**
+ * For the user's real home, before the run: follows links, since the user
+ * made them (dotfile managers link settings files).
+ */
+function hostKindOf(path: string): "file" | "dir" | "missing" {
   if (!existsSync(path)) return "missing";
   return statSync(path).isDirectory() ? "dir" : "file";
+}
+
+/** For paths the tool controlled. Never follows links: a link is "other", whatever it points to. */
+function kindOf(path: string): "file" | "dir" | "other" | "missing" {
+  let stats: Stats;
+  try {
+    stats = lstatSync(path);
+  } catch {
+    return "missing";
+  }
+  if (stats.isFile()) return "file";
+  if (stats.isDirectory()) return "dir";
+  return "other";
 }

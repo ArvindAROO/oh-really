@@ -2,7 +2,7 @@
 
 Behaviour verified by **running oh-really on a real machine**, as opposed to unit tests. A behaviour goes here only after someone has run it and seen the result. Each entry records when, where, the command and what happened.
 
-Status: **proven** (seen working), **failed** (seen broken, tracked in `bugs.md`), **pending** (next to verify).
+Status: **proven** (seen working), **failed** (seen broken, tracked in `bugs.md`), **pending** (next to verify), **re-prove** (was proven, but the code behind it has changed since).
 
 ## Machines
 
@@ -20,12 +20,12 @@ Note on L1 results dated 2026-11-26 before the relink: those runs used the same 
 
 | # | Behaviour | Machine | Date | Status |
 |---|---|---|---|---|
-| 1.1 | `doctor` reports a fully supported Linux as ready | L1 | 2026-11-26 | proven |
+| 1.1 | `doctor` reports a fully supported Linux as ready | L1 | 2026-11-26 | re-prove: `doctor` now starts a real sandbox and reports `--net open` (2026-12-07) |
 | 1.2 | `doctor` on Windows reports every check and marks the sandbox not ready (exit 1) | W1 | 2026-11-25 | proven |
 | 1.3 | Sandboxed launch is refused on Windows, with the report, nothing started | W1 | 2026-11-25 | proven |
 | 1.4 | `doctor` with bubblewrap missing fails only the bubblewrap check | L1 | 2026-11-26 | proven |
 | 1.5 | Sandboxed launch is refused when bubblewrap is missing | L1 | 2026-11-26 | proven |
-| 1.6 | `doctor` reports a supported macOS as ready | M1 | 2026-11-26 | proven |
+| 1.6 | `doctor` reports a supported macOS as ready | M1 | 2026-11-26 | checks only; `doctor` said ready while every run crashed (see note) |
 
 **1.1** `oh-really doctor`:
 ```
@@ -63,6 +63,8 @@ Sandbox backend: macos-seatbelt
 This system is ready: every protection can be enforced.
 ```
 This proves the macOS checks: arm64 accepted, Darwin version parsed against the macOS 12 minimum, and `sandbox-exec` found. It does **not** prove the Seatbelt sandbox itself. No macOS run has yet started a tool under the generated profile, so sections 4 to 6 (files, network, processes and saving settings) are proven on Linux only.
+
+A later review on a real Mac found that every sandboxed command aborted at startup under this profile, while `doctor` still printed "ready" (findings.md, F1 and F8). `doctor` now also starts a program under the real generated sandbox and reports a "Sandbox starts a program" check. Re-prove 1.6 with that check present.
 
 **1.2** `oh-really doctor`:
 ```
@@ -135,7 +137,7 @@ Run from a scratch folder `~/ohr-test` with the default (strict) profile:
 |---|---|---|---|---|
 | 5.1 | Default profile: no network at all | L1 | 2026-11-26 | proven |
 | 5.2 | Allowlist: allowed host works, others blocked with an "oh really?" line | L1 | 2026-11-26 | proven |
-| 5.3 | `--net open` gives full network | L1 | 2026-11-26 | proven (after fixing bug 3) |
+| 5.3 | `--net open` gives full network | L1 | 2026-11-26 | re-prove: now Landlock on Linux 6.12+, or web traffic only through the proxy on older kernels; L1 (6.18) takes the Landlock path (2026-12-07) |
 
 - **5.1** `oh-really curl ... https://example.com`: `Could not resolve host`. The sandbox has no network and no DNS.
 - **5.2** With `example.com` allowed: `https://example.com` returned `200` through the proxy and the in-sandbox relay. `https://google.com` printed `oh really? default tried to reach google.com:443, blocked` and curl got `CONNECT tunnel failed, response 403`.
@@ -145,13 +147,13 @@ Run from a scratch folder `~/ohr-test` with the default (strict) profile:
 
 | # | Behaviour | Machine | Date | Status |
 |---|---|---|---|---|
-| 6.1 | The tool's exit code is passed through | L1 | 2026-11-26 | proven |
+| 6.1 | The tool's exit code is passed through | L1 | 2026-11-26 | re-prove: exit codes for signals changed (bug 18, 2026-12-07) |
 | 6.2 | Ctrl+C stops the tool and returns the prompt immediately | L1 | 2026-11-26 | proven |
 | 6.3 | No temp folders are left behind after a run, including after Ctrl+C | L1 | 2026-11-26 | proven |
 | 6.4 | API keys and secrets in the environment are not passed in | L1 | 2026-11-26 | proven |
 | 6.5 | The tool cannot see the user's other processes | L1 | 2026-11-26 | proven |
-| 6.6 | Saving a file by write-temp-then-rename works for a granted file in the home folder | L1 | 2026-11-26 | proven (after fixing bug 5) |
-| 6.7 | A tool's first run can create its granted config file, and it is kept | L1 | 2026-11-26 | proven |
+| 6.6 | Saving a file by write-temp-then-rename works for a granted file in the home folder | L1 | 2026-11-26 | re-prove: copy-back rewritten (findings F2, bug 19, 2026-12-07) |
+| 6.7 | A tool's first run can create its granted config file, and it is kept | L1 | 2026-11-26 | re-prove: copy-back rewritten (findings F2, bug 19, 2026-12-07) |
 
 - **6.1** `oh-really bash -c 'exit 42'`: exit 42.
 - **6.2, 6.3** `oh-really sleep 30`, Ctrl+C after a second: prompt back at once. Afterwards `ls -d /tmp/oh-really-*` found nothing.

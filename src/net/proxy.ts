@@ -15,6 +15,12 @@ export type ProxyListen = { port: number } | { path: string };
 export interface ProxyOptions {
   /** Allowlist rules, see {@link isAllowed}. */
   allow: readonly string[];
+  /**
+   * Allow every host and port. Used for `--net open` on Linux kernels without
+   * Landlock socket scoping, where the sandbox gets a private network and
+   * this proxy as its only way out.
+   */
+  allowAll?: boolean;
   /** Shared secret the sandboxed program must present as proxy credentials. */
   token: string;
   listen: ProxyListen;
@@ -46,7 +52,7 @@ export function startProxy(options: ProxyOptions): Promise<RunningProxy> {
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
   const decide = (host: string, port: number) => {
-    const allowed = isAllowed(host, port, options.allow);
+    const allowed = options.allowAll === true || isAllowed(host, port, options.allow);
     options.onEvent?.({ host, port, allowed });
     return allowed;
   };

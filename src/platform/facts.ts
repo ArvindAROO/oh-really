@@ -2,19 +2,45 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { release } from "node:os";
 import type { Facts } from "./evaluate.js";
+import { canScopeSockets, landlockAbi } from "../sandbox/linux/landlock.js";
+import { probeSandbox } from "./probe.js";
 import { volumeFileSystem } from "./windows/volume.js";
+
+export interface GatherOptions {
+  /**
+   * Also start a program under a real generated sandbox (see probe.ts).
+   * `doctor` does; a normal run skips it, since the run itself would fail.
+   */
+  probe?: boolean;
+}
 
 /**
  * Inspect the real machine. Kept separate from `evaluate` so the rules can
  * be tested for every OS while this file only does I/O.
  */
-export function gatherFacts(cwd: string): Facts {
+export function gatherFacts(cwd: string, options: GatherOptions = {}): Facts {
   const base = { platform: process.platform, arch: process.arch, kernel: release() };
   switch (process.platform) {
-    case "linux":
-      return { ...base, linux: linuxFacts(base.kernel) };
-    case "darwin":
-      return { ...base, macos: { sandboxExec: existsSync("/usr/bin/sandbox-exec") } };
+    case "linux": {
+      const linux = linuxFacts(base.kernel);
+      if (options.probe && linux.bwrapProbe) {
+        linux.sandboxProbe = probeSandbox("linux");
+        if (canScopeSockets(linux.landlockAbi)) {
+          linux.landlockProbe = probeSandbox("linux", { openWithLandlock: true });
+        }
+      }
+      return { ...base, linux };
+    }
+    case "darwin": {
+      const sandboxExec = existsSync("/usr/bin/sandbox-exec");
+      return {
+        ...base,
+        macos: {
+          sandboxExec,
+          ...(options.probe && sandboxExec ? { sandboxProbe: probeSandbox("darwin") } : {}),
+        },
+      };
+    }
     case "win32":
       return {
         ...base,
@@ -40,6 +66,7 @@ function linuxFacts(kernel: string): NonNullable<Facts["linux"]> {
     bwrapProbe: bwrapVersion
       ? run("bwrap", ["--unshare-user", "--ro-bind", "/", "/", "--", "true"]) !== undefined
       : undefined,
+    landlockAbi: landlockAbi(),
     wsl1: /Microsoft$/.test(kernel),
   };
 }

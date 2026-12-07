@@ -1,47 +1,51 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import path from "node:path";
+import which from "which";
 
 /**
- * Locate a command on PATH (honouring PATHEXT on Windows), like `which`.
- * Always returns an absolute path: the sandbox backends mount the tool's
- * folder by path, and a relative one would land in the wrong place.
+ * Locate a command on PATH (honouring PATHEXT on Windows) with the `which`
+ * package npm itself uses. Always returns an absolute path: the sandbox
+ * backends mount the tool's folder by path, and a relative one would land in
+ * the wrong place.
+ *
+ * Two things `which` does differently are corrected here:
+ * - On Windows it always looks in the current folder first, as cmd.exe
+ *   does. A project could then shadow the real tool with its own
+ *   `claude.cmd`, so only matches from a PATH folder count.
+ * - It resolves relative paths against process.cwd(), not the folder given.
  */
 export function findExecutable(
   command: string,
   env: Record<string, string | undefined>,
-  platform: NodeJS.Platform = process.platform,
   cwd: string = process.cwd(),
 ): string | undefined {
-  if (/[\\/]/.test(command)) {
-    const file = path.resolve(cwd, command);
-    return isRunnable(file, platform) ? file : undefined;
+  const explicit = /[\\/]/.test(command);
+  const dirs = (env.PATH ?? env.Path ?? "")
+    .split(path.delimiter)
+    .filter(Boolean)
+    .map((dir) => path.resolve(cwd, dir));
+
+  const found =
+    which.sync(explicit ? path.resolve(cwd, command) : command, {
+      path: dirs.join(path.delimiter),
+      ...(env.PATHEXT ? { pathExt: env.PATHEXT } : {}),
+      all: true,
+      nothrow: true,
+    }) ?? [];
+  if (explicit) {
+    // A path the user typed that exists but is not runnable (no execute bit,
+    // no PATHEXT extension) is passed on, so starting it reports "could not
+    // start" with the reason instead of a misleading "command not found".
+    const file = path.resolve(cwd, found[0] ?? command);
+    return isFile(file) ? file : undefined;
   }
-  const pathVar = env.PATH ?? env.Path ?? "";
-  const exts = platform === "win32" ? windowsExtensions(command, env.PATHEXT) : [""];
-  for (const dir of pathVar.split(path.delimiter).filter(Boolean)) {
-    for (const ext of exts) {
-      const candidate = path.resolve(cwd, dir, command + ext);
-      if (isRunnable(candidate, platform)) return candidate;
-    }
-  }
-  return undefined;
+  const match = found.find((file) => dirs.includes(path.dirname(file)));
+  return match === undefined ? undefined : path.resolve(cwd, match);
 }
 
-/**
- * Windows only runs files with a PATHEXT extension. Extensionless files next
- * to them (npm writes `claude` for Git Bash beside `claude.cmd`) must not match.
- */
-function windowsExtensions(command: string, pathext = ".COM;.EXE;.BAT;.CMD"): string[] {
-  const exts = pathext.split(";").filter(Boolean);
-  const own = path.extname(command).toUpperCase();
-  return own && exts.some((e) => e.toUpperCase() === own) ? [""] : exts;
-}
-
-function isRunnable(file: string, platform: NodeJS.Platform): boolean {
+function isFile(file: string): boolean {
   try {
-    if (!statSync(file).isFile()) return false;
-    if (platform !== "win32") accessSync(file, constants.X_OK);
-    return true;
+    return statSync(file).isFile();
   } catch {
     return false;
   }

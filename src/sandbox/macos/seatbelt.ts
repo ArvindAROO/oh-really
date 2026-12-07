@@ -27,11 +27,12 @@ const MACH_SERVICES = [
 const quote = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 const subpath = (p: string) => `(subpath ${quote(p)})`;
 /**
- * `<path>` and anything starting with it (`<path>.tmp`, `<path>.3f9a1c`): the
- * temp files programs write next to a file before renaming them over it.
+ * `<path>`, anything below it, and the temp files programs write next to a
+ * file before renaming them over it (`<path>.tmp`, `<path>.3f9a1c`, `<path>~`).
+ * Anchored so that `~/.newtool` does not also grant `~/.newtoolbox`.
  */
 const prefix = (p: string) =>
-  `(regex #"^${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/"/g, '\\"')}")`;
+  `(regex #"^${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/"/g, '\\"')}(/.*|[.~][^/]*)?$")`;
 
 /**
  * Build a Seatbelt (SBPL) profile. The kernel evaluates rules in order and
@@ -42,11 +43,18 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, extra: SeatbeltExtra
     "(version 1)",
     "(deny default)",
     "",
+    "; dyld aborts before main unless it can read the root folder itself.",
+    "; literal matches only / (top-level names), never what is below it.",
+    `(allow file-read* (literal "/"))`,
+    "",
     "; processes",
     "(allow process-fork)",
     "(allow process-exec)",
     "(allow signal (target same-sandbox))",
     "(allow sysctl-read)",
+    "; ...except the arguments of other processes (tokens passed as --token=...).",
+    "; ps is refused anyway (setuid); this closes the direct sysctl route.",
+    `(deny sysctl-read (sysctl-name "kern.procargs") (sysctl-name "kern.procargs2"))`,
     "(allow ipc-posix-shm)",
     "(allow pseudo-tty)",
     `(allow mach-lookup ${MACH_SERVICES.map((s) => `(global-name ${quote(s)})`).join(" ")})`,
@@ -78,13 +86,25 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, extra: SeatbeltExtra
   return lines.join("\n") + "\n";
 }
 
+/**
+ * The network switch is about IP traffic only. Unix sockets are files, and
+ * `(allow network*)` would also open every socket file on the disk (Docker,
+ * ssh-agent), so open mode allows IP and nothing else. This matches Linux,
+ * where socket files outside the mounts do not exist inside the sandbox.
+ */
 function networkRules(
   mode: SandboxPolicy["network"]["mode"],
   proxyPort: number | undefined,
 ): string[] {
   switch (mode) {
     case "open":
-      return ["(allow network*)", "(allow system-socket)"];
+      return [
+        `(allow network-outbound (remote ip "*:*"))`,
+        `(allow network-bind network-inbound (local ip "*:*"))`,
+        "(allow system-socket)",
+        "; name lookups go through this socket on macOS",
+        `(allow network-outbound (literal "/private/var/run/mDNSResponder"))`,
+      ];
     case "allowlist":
       if (proxyPort === undefined) throw new Error("allowlist mode needs a proxy port");
       return [`(allow network-outbound (remote ip "localhost:${proxyPort}"))`];

@@ -35,7 +35,42 @@ describe("findExecutable", () => {
     // Regression (CI smoke test): `oh-really ./bin/claude` passed "./bin" on to
     // bwrap, which mounted the tool's folder over the sandbox's /bin.
     const relative = `.${isWin ? "\\" : "/"}${tool.slice(bin2.length + 1)}`;
-    expect(findExecutable(relative, { PATH: "" }, process.platform, bin2)).toBe(tool);
+    expect(findExecutable(relative, { PATH: "" }, bin2)).toBe(tool);
+  });
+
+  it("passes on a typed path to a file that is not runnable, so starting it can say why", () => {
+    const plain = join(root, "not-runnable");
+    writeFileSync(plain, "#!/bin/sh");
+    expect(findExecutable(plain, { PATH: "" })).toBe(plain);
+    expect(findExecutable(join(root, "missing"), { PATH: "" })).toBeUndefined();
+  });
+
+  it("resolves relative PATH folders against the given folder", () => {
+    expect(findExecutable("tool", { PATH: "bin2", PATHEXT: ".EXE;.CMD" }, root)).toBe(tool);
+  });
+
+  it("never picks up a tool that sits only in the current folder", () => {
+    // `which` checks the current folder first on Windows, like cmd.exe. A
+    // project must not be able to shadow the real tool with its own copy.
+    const project = join(root, "project");
+    mkdirSync(project);
+    const fake = join(project, isWin ? "tool.CMD" : "tool");
+    writeFileSync(fake, "");
+    if (!isWin) chmodSync(fake, 0o755);
+    const before = process.cwd();
+    process.chdir(project);
+    try {
+      expect(findExecutable("tool", { PATH: bin1, PATHEXT: ".EXE;.CMD" }, project)).toBeUndefined();
+      expect(
+        findExecutable(
+          "tool",
+          { PATH: [bin1, bin2].join(delimiter), PATHEXT: ".EXE;.CMD" },
+          project,
+        ),
+      ).toBe(tool);
+    } finally {
+      process.chdir(before);
+    }
   });
 
   it.runIf(isWin)("on Windows skips extensionless scripts that npm writes for Git Bash", () => {

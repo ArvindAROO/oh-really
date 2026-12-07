@@ -4,6 +4,60 @@ Open issues found during development. Fix each one test-first, then move it to "
 
 ## Open
 
+### 12. Security review fixes not yet seen working on a real machine
+
+**Found:** 2026-11-27, security review on a real Mac (was `findings.md`, findings F1 to F10).
+**Fixed in code:** 2026-12-07. Every fix has a unit test, and the ones that depend on the OS have a smoke check in `scripts/smoke.sh`. None has run on real Linux or macOS yet. The smoke script has never run at all, because the dev machine has no bash.
+
+Each open question, and the CI check that answers it:
+
+| Fix | Doubt | Answered by |
+|---|---|---|
+| F1: macOS profile lets programs read `/` itself | Is that the only rule dyld needs? | macOS smoke: `doctor reports ready (and starts a program in the sandbox)`, `can write, read and delete inside the project` |
+| F5: macOS `--net open` allows IP only | The `(remote ip "*:*")` and mDNSResponder rule syntax was written from memory | macOS smoke: `--net open reaches the internet (and resolves names)`, `--net open still cannot reach a socket file outside the project (F5)` |
+| F7: macOS denies `kern.procargs2` | Does Seatbelt filter the MIB-based `sysctl()` call by name? Least certain fix | macOS smoke: `cannot read another process's arguments (F7)` |
+| F4: seccomp filter blocks TIOCSTI | Does bwrap accept the hand-built filter? | Linux `doctor` (its probe loads the filter); unit tests in `test/sandbox/seccomp.test.ts` check the logic |
+| F4 | Is input injection really refused? | Linux smoke: `cannot type into the user's terminal (F4)`. **Skipped if the CI kernel already refuses TIOCSTI**, leaving only the unit tests |
+| F5: Linux `--net open` via Landlock (6.12+) | Does koffi reach the Landlock syscalls? Does the tool, started from Node's main thread, inherit the restriction? | Linux unit test `asks the kernel for its ABI version`; Linux `doctor` line `--net open:`; smoke `--net open cannot reach an abstract socket outside (F5, Linux)`. **Only exercised on a 6.12+ kernel.** If the CI runner is older, CI tests the proxy path instead, and the Landlock path needs a run on a 6.12+ machine |
+| F5: Linux `--net open` via the proxy (older kernels) | Do HTTPS clients work through it? | Linux smoke: `--net open reaches the internet`, on kernels older than 6.12 |
+| F2: copy-back never follows links | Does it hold on a real Linux file system? | Unit tests in `test/run/stage.test.ts` (Linux and macOS CI), plus smoke `a link left in place of a granted file does not leak its target (F2)` |
+| F8: smoke checks need proof the sandbox ran | | Every `blocked` check fails with "the sandbox did not run" if the marker is missing |
+
+**Done when:** the macOS and Linux CI jobs are green, someone with the Mac reruns the review's `escape-tests.sh` (in the appendix of `findings.md`), and the Landlock path has run on a 6.12+ kernel. Then `findings.md` can be deleted: everything else in it is fixed or tracked here (13 to 17).
+
+### 13. Allowlisted names that resolve to local addresses (suspected, not tested)
+
+**Found:** 2026-11-27, security review, "not covered".
+**Where:** `src/net/proxy.ts`. The proxy resolves names on the host and connects to whatever address comes back.
+**Severity:** medium. If an allowed name resolves to `127.0.0.1` or a private address (DNS rebinding, or a hostile DNS answer), an allowlisted tool can reach services on the user's machine or local network.
+
+**Fix plan:** test first with a name the test resolves to 127.0.0.1. Then refuse loopback, link-local and private addresses after resolving, unless the rule names that address itself. Under `--net open` on older Linux kernels the proxy allows everything, and reaching `localhost` there is by design (README).
+
+### 14. Allowlist rules and IP-literal hosts (not tested)
+
+**Found:** 2026-11-27, security review, "not covered".
+**Where:** `isAllowed` in `src/net/allowlist.ts`, `parseAuthority` in `src/net/proxy.ts`.
+Rules are compared as strings after `new URL` has normalised the request. Unknown: whether `2130706433`, `0x7f.1`, `[::ffff:127.0.0.1]` and similar spellings of one address can match, or slip past, a rule written another way.
+
+**Fix plan:** table-driven tests of odd IP spellings against rules, then normalise both sides the same way.
+
+### 15. Other users on a Mac can connect to the proxy port (not tested)
+
+**Found:** 2026-11-27, security review, "not covered".
+**Where:** macOS allowlist mode. The proxy listens on a TCP port on `127.0.0.1`, which every local user can reach. On Linux it is a Unix socket inside the run's private temp folder.
+A per-run random password (`Proxy-Authorization`) should stop them, and the proxy unit tests check that it is required. Not tested: whether the password can leak, for example through the process list (it is passed in the environment, which other users cannot read on macOS, per F7).
+
+### 16. Hard links already in the project reach outside files (documented limit)
+
+**Found:** 2026-11-27, security review F6. **Status:** won't fix, documented in the README FAQ.
+Both backends hide paths, not files. oh-really warns when a hidden file has more than one link. The smoke test reports `a hard link made before the run (F6, documented limit)` as `gap`.
+
+### 17. Not yet tried
+
+- Real tools (Claude Code, Codex, Gemini) for a full session under each sandbox.
+- macOS 12 to 15 with the F1 fix: the review ran on macOS 26 (Darwin 25).
+- Windows: no sandbox backend yet.
+
 ### 9. The home folder itself is never canonicalised (suspected, not reproduced)
 
 **Found:** 2026-11-26, by reasoning from bugs 6 and 7. Not yet seen on a real machine.
@@ -20,6 +74,21 @@ Then `stageIn` sees `/var/home/me/.claude.json` as outside `/home/me` and skips 
 **Fix plan:** test first (fake home behind a link, using a junction on Windows), then canonicalise home once in `prepare` and use that everywhere: staging, bwrap's home mount, and `$HOME` inside the sandbox. Verify on a Silverblue VM or toolbox before marking it fixed.
 
 ## Fixed
+
+### 19. Saving settings back made token files readable by other users
+
+**Found:** 2026-12-07, code review. **Fixed:** 2026-12-07, tests in `test/run/stage.test.ts` ("stageOut keeps file permissions", Linux and macOS CI).
+**Severity:** high on shared machines.
+
+On Linux, granted settings files are copied back after the run by write-temp-then-rename. The temp file got default permissions (usually 0644), so a `~/.claude.json` that was 0600 became readable by every user after any run that changed it. It also replaced a settings file that the user keeps as a link (dotfile managers) with a plain file.
+
+**Fix:** `write-file-atomic` (used by npm). It keeps the existing file's permissions and owner, flushes to disk before the rename, and writes through links. A new settings file is created as 0600, whatever the tool set on its copy.
+
+### 18. A crashed tool was reported with the wrong exit code
+
+**Found:** 2026-12-07, code review. It explains why the macOS review saw exit 129 for a SIGABRT crash (expected 134). **Fixed:** 2026-12-07, tests in `test/run/spawn.test.ts`.
+
+`spawnInherit` mapped only 4 signals to numbers and reported every other one as signal 1. It now uses Node's own table, `os.constants.signals`.
 
 ### 11. Running a tool by a relative path (`oh-really ./tool`) breaks the Linux sandbox
 

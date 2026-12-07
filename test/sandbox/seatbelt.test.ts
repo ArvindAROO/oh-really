@@ -64,9 +64,35 @@ describe("buildSeatbeltProfile", () => {
     expect(off).not.toMatch(/allow network/);
   });
 
-  it("allows all network when open", () => {
+  it("hides other processes' arguments, after the general sysctl allow so the deny wins", () => {
+    const deny = profile.indexOf(
+      `(deny sysctl-read (sysctl-name "kern.procargs") (sysctl-name "kern.procargs2"))`,
+    );
+    expect(deny).toBeGreaterThan(profile.indexOf("(allow sysctl-read)"));
+  });
+
+  it("lets dyld read the root folder itself, but nothing below it", () => {
+    expect(profile).toContain(`(allow file-read* (literal "/"))`);
+    expect(profile).not.toContain(`(subpath "/")`);
+  });
+
+  describe("open network", () => {
     const open = buildSeatbeltProfile({ ...policy, network: { mode: "open", allow: [] } }, extra);
-    expect(open).toContain("(allow network*)");
+
+    it("allows IP traffic to anywhere", () => {
+      expect(open).toContain(`(allow network-outbound (remote ip "*:*"))`);
+      expect(open).toContain(`(allow network-bind network-inbound (local ip "*:*"))`);
+    });
+
+    it("does not open socket files such as Docker's or ssh-agent's", () => {
+      expect(open).not.toContain("(allow network*)");
+      expect(open).not.toMatch(/\(allow network-outbound\)/);
+      expect(open).not.toContain("docker.sock");
+    });
+
+    it("allows the one socket macOS needs for name lookups", () => {
+      expect(open).toContain(`(allow network-outbound (literal "/private/var/run/mDNSResponder"))`);
+    });
   });
 
   it("lets a granted file be saved by write-temp-then-rename (temp files next to it allowed)", () => {
@@ -75,7 +101,7 @@ describe("buildSeatbeltProfile", () => {
       { ...extra, kindOf: (p) => (p.endsWith(".json") ? "file" : "dir") },
     );
     expect(withFile).toContain(
-      `(allow file-read* file-write* (regex #"^/Users/me/\\.claude\\.json"))`,
+      `(allow file-read* file-write* (regex #"^/Users/me/\\.claude\\.json(/.*|[.~][^/]*)?$"))`,
     );
     expect(withFile).not.toContain(`(subpath "/Users/me/.claude.json")`);
     expect(withFile).toContain(`(allow file-read* file-write* (subpath "/Users/me/.claude"))`);
@@ -86,7 +112,34 @@ describe("buildSeatbeltProfile", () => {
       { ...policy, readWrite: ["/Users/me/project", "/Users/me/.newtool"] },
       { ...extra, kindOf: (p) => (p.endsWith(".newtool") ? "missing" : "dir") },
     );
-    expect(missing).toContain(`(regex #"^/Users/me/\\.newtool")`);
+    expect(missing).toContain(`(regex #"^/Users/me/\\.newtool(/.*|[.~][^/]*)?$")`);
+  });
+
+  it("does not let a file or missing grant reach siblings that share its prefix", () => {
+    const missing = buildSeatbeltProfile(
+      { ...policy, readWrite: ["/Users/me/project", "/Users/me/.newtool"] },
+      { ...extra, kindOf: (p) => (p.endsWith(".newtool") ? "missing" : "dir") },
+    );
+    const source = missing.match(/\(regex #"(\^\/Users\/me\/[^"]*)"\)/)?.[1];
+    expect(source).toBeDefined();
+    const rule = new RegExp(source ?? "");
+    for (const ok of [
+      "/Users/me/.newtool",
+      "/Users/me/.newtool/config.json",
+      "/Users/me/.newtool.tmp",
+      "/Users/me/.newtool.3f9a1c",
+      "/Users/me/.newtool~",
+    ]) {
+      expect(rule.test(ok), ok).toBe(true);
+    }
+    for (const bad of [
+      "/Users/me/.newtoolbox",
+      "/Users/me/.newtoolbox/secret",
+      "/Users/me/.newtool-other/secret",
+      "/Users/me/.newtool.tmp/secret",
+    ]) {
+      expect(rule.test(bad), bad).toBe(false);
+    }
   });
 
   it("escapes quotes and backslashes in paths", () => {

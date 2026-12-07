@@ -36,7 +36,5 @@ jobs:
         run: node dist/cli/main.js doctor
       - name: Sandbox smoke test
         if: runner.os != 'Windows'
-        # Proven by hand on Linux, so it must pass there. The macOS Seatbelt
-        # profile has not been run on a real Mac yet: report, do not block.
-        continue-on-error: ${{ runner.os == 'macOS' }}
+        # Must pass on both. Known, documented gaps print "gap" without failing.
         run: npm run smoke

@@ -29,6 +29,13 @@ export interface BwrapExtras {
    * Only mounted in open mode, where the sandbox does its own DNS.
    */
   resolvConf?: string | undefined;
+  /**
+   * File descriptor, open in bwrap, holding the seccomp program from
+   * `seccomp.ts`. Required: without it the sandbox shares the user's terminal
+   * and could type into it (TIOCSTI). `--new-session` would also prevent that,
+   * but it detaches the terminal, which breaks Ctrl-C and job control.
+   */
+  seccompFd: number;
   /** Injected so the builder stays pure and testable. */
   kindOf: (path: string) => PathKind;
 }
@@ -91,6 +98,7 @@ export function buildBwrapArgs(
   }
 
   if (extra.proxySocket) out.push("--bind", extra.proxySocket, extra.proxySocket);
+  out.push("--seccomp", String(extra.seccompFd));
   out.push("--chdir", policy.cwd, "--", command, ...args);
   return out;
 }

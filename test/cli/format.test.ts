@@ -41,6 +41,26 @@ describe("formatReport", () => {
     expect(text).toContain("  skip  Unprivileged user namespaces: skipped (needs bubblewrap)");
   });
 
+  it("marks checks that work with a limit as note, with the explanation, and still ready", () => {
+    const text = formatReport({
+      backend: "linux-bwrap",
+      supported: true,
+      checks: [
+        {
+          id: "net-open",
+          label: "--net open",
+          ok: true,
+          note: true,
+          detail: "web traffic only (HTTP and HTTPS through a proxy)",
+          hint: "Linux 6.12 or later lifts this.",
+        },
+      ],
+    });
+    expect(text).toContain("  note  --net open: web traffic only (HTTP and HTTPS through a proxy)");
+    expect(text).toContain("        Linux 6.12 or later lifts this.");
+    expect(text).toContain("This system is ready");
+  });
+
   it("says so when everything is fine", () => {
     const text = formatReport({ backend: "linux-bwrap", supported: true, checks: [] });
     expect(text).toMatch(/ready/);

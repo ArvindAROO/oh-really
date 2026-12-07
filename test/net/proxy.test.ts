@@ -91,6 +91,32 @@ describe("startProxy", () => {
     expect(events).toEqual([{ host: "telemetry.example.com", port: 443, allowed: false }]);
   });
 
+  it("with allowAll tunnels to any host and port (Linux --net open fallback)", async () => {
+    const events: ProxyEvent[] = [];
+    proxy = await startProxy({
+      allow: [],
+      allowAll: true,
+      token: TOKEN,
+      listen: { port: 0 },
+      onEvent: (e) => events.push(e),
+    });
+    const { status, socket } = await rawConnect(
+      `127.0.0.1:${echoPort}`,
+      `Proxy-Authorization: ${auth}\r\n`,
+      proxy.endpoint,
+    );
+    socket.destroy();
+    expect(status).toBe("HTTP/1.1 200 Connection Established");
+    expect(events).toEqual([{ host: "127.0.0.1", port: echoPort, allowed: true }]);
+  });
+
+  it("with allowAll still requires the per-run token", async () => {
+    proxy = await startProxy({ allow: [], allowAll: true, token: TOKEN, listen: { port: 0 } });
+    const { status, socket } = await rawConnect(`127.0.0.1:${echoPort}`, "", proxy.endpoint);
+    socket.destroy();
+    expect(status).toMatch(/^HTTP\/1\.1 407/);
+  });
+
   it("requires the per-run token", async () => {
     const p = await start([`127.0.0.1:${echoPort}`]);
     const { status, socket } = await rawConnect(`127.0.0.1:${echoPort}`, "", p.endpoint);

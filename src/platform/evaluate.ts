@@ -1,3 +1,4 @@
+import { canScopeSockets, SOCKET_SCOPE_MIN_ABI } from "../sandbox/linux/landlock.js";
 import { COMPAT } from "./compat.js";
 
 export type BackendId = "linux-bwrap" | "macos-seatbelt" | "windows-appcontainer";
@@ -14,9 +15,19 @@ export interface Facts {
     apparmorRestrictsUserns: boolean;
     /** Result of actually starting bwrap with a user namespace; undefined if not tried. */
     bwrapProbe?: boolean;
+    /** Result of starting a program under the real generated sandbox (doctor only); undefined if not tried. */
+    sandboxProbe?: boolean | undefined;
+    /** Landlock ABI version the kernel reports; undefined if Landlock is missing or disabled. */
+    landlockAbi?: number | undefined;
+    /** Result of starting a program under `--net open` with the Landlock socket scope (doctor only). */
+    landlockProbe?: boolean | undefined;
     wsl1: boolean;
   };
-  macos?: { sandboxExec: boolean };
+  macos?: {
+    sandboxExec: boolean;
+    /** Result of starting a program under the real generated profile (doctor only); undefined if not tried. */
+    sandboxProbe?: boolean | undefined;
+  };
   windows?: { build: number; projectFileSystem: string | undefined };
 }
 
@@ -28,6 +39,23 @@ export interface Check {
   hint?: string;
   /** Could not be judged because an earlier check failed. Counts as ok; the earlier failure already blocks. */
   skipped?: boolean;
+  /** Works, but with a limit the user should know about. Counts as ok. */
+  note?: boolean;
+}
+
+/**
+ * How `--net open` is given on Linux:
+ * - "landlock": the host network is shared, and Landlock shuts out abstract
+ *   sockets (Linux 6.12+).
+ * - "proxy": the sandbox keeps its private network and reaches out through
+ *   the proxy with every host allowed. Abstract sockets stay out on any
+ *   kernel, but only proxy-aware traffic (HTTP, HTTPS) works.
+ * Either way the network switch never opens local sockets.
+ */
+export type OpenNetwork = "landlock" | "proxy";
+
+export function linuxOpenNetwork(linux: NonNullable<Facts["linux"]>): OpenNetwork {
+  return canScopeSockets(linux.landlockAbi) && linux.landlockProbe !== false ? "landlock" : "proxy";
 }
 
 export interface Report {
@@ -70,6 +98,7 @@ export function evaluate(facts: Facts): Report {
         facts.macos.sandboxExec ? "/usr/bin/sandbox-exec" : "missing",
         "/usr/bin/sandbox-exec should ship with macOS",
       ),
+      ...probeCheck(facts.macos.sandboxProbe),
     );
   } else if (facts.platform === "win32" && facts.windows) {
     backend = "windows-appcontainer";
@@ -130,6 +159,51 @@ function linuxChecks(kernel: string, linux: NonNullable<Facts["linux"]>): Check[
       `install bubblewrap ${COMPAT.linux.minBwrap} or later (e.g. "sudo apt install bubblewrap")`,
     ),
     usernsCheck(linux),
+    ...probeCheck(linux.sandboxProbe),
+    openNetworkCheck(linux),
+  ];
+}
+
+/** Never fails: both ways keep local sockets out. It says which one this machine gets. */
+function openNetworkCheck(linux: NonNullable<Facts["linux"]>): Check {
+  const id = "net-open";
+  const label = "--net open";
+  const abi = linux.landlockAbi;
+  if (linuxOpenNetwork(linux) === "landlock") {
+    return {
+      id,
+      label,
+      ok: true,
+      detail: `full network, local sockets kept out (Landlock ABI ${abi})`,
+    };
+  }
+  const why =
+    canScopeSockets(abi) && linux.landlockProbe === false
+      ? `Landlock ABI ${abi} is available but could not be applied inside the sandbox (please report this)`
+      : abi === undefined
+        ? "Landlock is not available on this kernel"
+        : `this kernel has Landlock ABI ${abi}; keeping local sockets out needs ABI ${SOCKET_SCOPE_MIN_ABI} (Linux 6.12)`;
+  return {
+    id,
+    label,
+    ok: true,
+    note: true,
+    detail: "web traffic only (HTTP and HTTPS through a proxy)",
+    hint: `${why}. Without it a shared network would also expose local sockets such as the X11 display, so '--net open' goes through a proxy instead: ssh, databases and other non-web connections do not work. Linux 6.12 or later lifts this.`,
+  };
+}
+
+/** Only reported when the probe ran (`doctor`). */
+function probeCheck(probe: boolean | undefined): Check[] {
+  if (probe === undefined) return [];
+  return [
+    check(
+      "sandbox-start",
+      "Sandbox starts a program",
+      probe,
+      probe ? "ran true under the generated sandbox" : "a program could not start",
+      "the sandbox oh-really generates for this system fails to start programs; please report this with your OS version",
+    ),
   ];
 }
 

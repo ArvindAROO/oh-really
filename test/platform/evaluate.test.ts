@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluate, type Facts } from "../../src/platform/evaluate.js";
+import { evaluate, type Facts, linuxOpenNetwork } from "../../src/platform/evaluate.js";
 
 const linuxFacts: NonNullable<Facts["linux"]> = {
   bwrapVersion: "0.9.0",
@@ -31,7 +31,69 @@ const failing = (facts: Facts) =>
     .checks.filter((c) => !c.ok)
     .map((c) => c.id);
 
+describe("--net open on Linux", () => {
+  const netOpen = (l: Partial<NonNullable<Facts["linux"]>>) =>
+    evaluate({ ...linux, linux: { ...linuxFacts, ...l } }).checks.find((c) => c.id === "net-open");
+
+  it("uses Landlock when the kernel can keep abstract sockets out (ABI 6, Linux 6.12)", () => {
+    expect(linuxOpenNetwork({ ...linuxFacts, landlockAbi: 6 })).toBe("landlock");
+    expect(linuxOpenNetwork({ ...linuxFacts, landlockAbi: 7 })).toBe("landlock");
+    const check = netOpen({ landlockAbi: 6 });
+    expect(check?.ok).toBe(true);
+    expect(check?.note).toBeUndefined();
+    expect(check?.detail).toMatch(/full network.*Landlock ABI 6/);
+  });
+
+  it("falls back to the proxy on older kernels, and doctor says so without failing", () => {
+    expect(linuxOpenNetwork({ ...linuxFacts, landlockAbi: 5 })).toBe("proxy");
+    const check = netOpen({ landlockAbi: 5 });
+    expect(check).toMatchObject({ ok: true, note: true });
+    expect(check?.detail).toMatch(/web traffic only/);
+    expect(check?.hint).toMatch(/ABI 5.*needs ABI 6.*6\.12/);
+    expect(check?.hint).toMatch(/ssh/);
+    expect(evaluate({ ...linux, linux: { ...linuxFacts, landlockAbi: 5 } }).supported).toBe(true);
+  });
+
+  it("falls back to the proxy when Landlock is missing or disabled", () => {
+    expect(linuxOpenNetwork({ ...linuxFacts, landlockAbi: undefined })).toBe("proxy");
+    expect(netOpen({ landlockAbi: undefined })?.hint).toMatch(/not available/);
+  });
+
+  it("falls back to the proxy when doctor could not apply Landlock inside the sandbox", () => {
+    expect(linuxOpenNetwork({ ...linuxFacts, landlockAbi: 6, landlockProbe: false })).toBe("proxy");
+    expect(netOpen({ landlockAbi: 6, landlockProbe: false })?.hint).toMatch(/could not be applied/);
+  });
+});
+
 describe("evaluate", () => {
+  describe("sandbox start probe (doctor)", () => {
+    it("is not reported when it was not run", () => {
+      expect(evaluate(mac).checks.map((c) => c.id)).not.toContain("sandbox-start");
+      expect(evaluate(linux).checks.map((c) => c.id)).not.toContain("sandbox-start");
+    });
+
+    it("passes when a program started under the generated sandbox", () => {
+      const report = evaluate({ ...mac, macos: { sandboxExec: true, sandboxProbe: true } });
+      expect(report.supported).toBe(true);
+      expect(report.checks.map((c) => c.id)).toContain("sandbox-start");
+    });
+
+    it("rejects macOS when sandbox-exec exists but programs crash under the profile", () => {
+      // Regression: F1, every run aborted while doctor said "ready".
+      const report = evaluate({ ...mac, macos: { sandboxExec: true, sandboxProbe: false } });
+      expect(report.supported).toBe(false);
+      expect(failing({ ...mac, macos: { sandboxExec: true, sandboxProbe: false } })).toEqual([
+        "sandbox-start",
+      ]);
+    });
+
+    it("rejects Linux when bwrap works but the generated arguments do not start", () => {
+      expect(failing({ ...linux, linux: { ...linuxFacts, sandboxProbe: false } })).toEqual([
+        "sandbox-start",
+      ]);
+    });
+  });
+
   it("accepts a modern Linux with bubblewrap", () => {
     const report = evaluate(linux);
     expect(report.backend).toBe("linux-bwrap");
