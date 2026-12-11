@@ -61,6 +61,21 @@ describe("runEnvironment", () => {
     expect(env).toMatchObject({ TMPDIR: "/t", TMP: "/t", TEMP: "/t" });
   });
 
+  it("points Claude Code's own temp folder at the private run folder (it ignores TMPDIR)", () => {
+    expect(env).toMatchObject({ CLAUDE_CODE_TMPDIR: "/t", CLAUDE_TMPDIR: "/t" });
+  });
+
+  it("does not let an inherited CLAUDE_CODE_TMPDIR point elsewhere", () => {
+    const withInherited = runEnvironment({
+      policy: { ...policy, envPass: ["CLAUDE_*"] },
+      platform: "linux",
+      source: { ...source, CLAUDE_CODE_TMPDIR: "/tmp/claude-501" },
+      tmpDir: "/t",
+      proxyUrl: undefined,
+    });
+    expect(withInherited.CLAUDE_CODE_TMPDIR).toBe("/t");
+  });
+
   it("routes all traffic through oh-really's proxy, replacing any inherited proxy", () => {
     for (const name of [
       "HTTP_PROXY",

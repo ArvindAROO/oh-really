@@ -6,7 +6,7 @@ match = ["gemini"]
 
 [files]
 read_write = ["~/.gemini"]
-read_only = ["~/.gitconfig"]
+read_only = ["~/.gitconfig", "~/.config/git/config"]
 
 [network]
 allow = [

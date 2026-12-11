@@ -159,6 +159,39 @@ printf '[files]\nhidden = ["./.env", "./secrets"]\n' >.oh-really.toml
 blocked "a project file can hide a file inside the project" "cat .env"
 blocked "a project file can hide a folder inside the project" "cat secrets/key"
 blocked "a hidden file cannot be renamed to read it" "mv .env moved && cat moved"
+
+# N1 (bugs.md 23): hiding is by path, so moving a folder above a hidden file
+# must not carry it to a name no rule covers. macOS locks those folders; on
+# Linux the empty file covering it moves with its folder. Each rename that did
+# happen is undone outside the sandbox, so the next check starts clean.
+mkdir -p sub/deep/er && echo "$SECRET" >sub/.env && echo "$SECRET" >sub/deep/er/.env
+printf '[files]\nhidden = ["./.env", "./secrets", "./sub/.env", "./sub/deep/er/.env"]\n' >.oh-really.toml
+blocked "renaming the folder above a hidden file does not expose it (N1)" 'mv sub s2; cat s2/.env'
+if [ -d s2 ]; then mv s2 sub; fi
+blocked "renaming a folder further up does not expose it (N1)" 'mv sub/deep sub/d2; cat sub/d2/er/.env'
+if [ -d sub/d2 ]; then mv sub/d2 sub/deep; fi
+blocked "another spelling of the folder name does not help (N1)" 'mv SUB s3; cat s3/.env s3/deep/er/.env'
+if [ -d s3 ]; then mv s3 sub; fi
+blocked "deleting and recreating the folder does not expose it (N1)" 'cp -R sub s4; rm -rf sub; mv s4 sub; cat sub/.env'
+rm -rf s4
+# The project folder itself could be moved into the tool's own home, which is
+# writable too, taking even the top-level .env with it.
+blocked "moving the project into the tool's home does not expose it (N1)" \
+  'd="$(dirname "$XDG_CACHE_HOME")/ohr-moved-$$"; mv "$PWD" "$d"; cat "$d/.env"'
+if [ "$(pwd -P)" != "$work/proj" ]; then
+  mv "$(pwd -P)" "$work/proj" && cd "$work/proj"
+fi
+check "files inside the protected folders can still be created, changed and removed (N1)" \
+  bash -c "node '$repo/dist/cli/main.js' -q bash -c 'echo a >sub/n.txt && echo b >>sub/n.txt && rm sub/n.txt && mkdir sub/d && rmdir sub/d && echo c >top.txt && rm top.txt'"
+if [ "$os" = Darwin ]; then
+  check "startup names the folders that cannot be renamed (N1, macOS)" \
+    bash -c "node '$repo/dist/cli/main.js' -q true 2>&1 | grep -q \"can't be renamed or deleted during this run: the project folder, sub/\""
+fi
+printf '[files]\nhidden = ["./"]\n' >.oh-really.toml
+check "settings that hide the project folder itself are refused" \
+  bash -c "! node '$repo/dist/cli/main.js' -q true 2>/dev/null && node '$repo/dist/cli/main.js' -q true 2>&1 | grep -q 'nothing was started'"
+printf '[files]\nhidden = ["./.env", "./secrets"]\n' >.oh-really.toml
+rm -rf sub
 if [ "$os" = Linux ]; then
   check "a hidden file reads as empty (Linux)" \
     bash -c "node '$repo/dist/cli/main.js' -q cat .env && [ -z \"\$(node '$repo/dist/cli/main.js' -q cat .env)\" ]"

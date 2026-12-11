@@ -28,9 +28,15 @@ describe("built-in profiles", () => {
     expect(`${profile.tool.name}.toml`).toBe(file);
   });
 
-  it("default grants nothing beyond the project folder and has no network", () => {
+  it("default grants only the project folder and git config (read-only), and has no network", () => {
     const def = profiles.find((p) => p.file === "default.toml")?.profile;
-    expect(def?.files).toEqual({ read_write: [], read_only: [], hidden: [] });
+    // Git config is the one extra: on macOS git will not start if it can see
+    // the file but not read it (bugs.md 24).
+    expect(def?.files).toEqual({
+      read_write: [],
+      read_only: ["~/.gitconfig", "~/.config/git/config"],
+      hidden: [],
+    });
     expect(def?.network.mode).toBe("off");
     expect(def?.git.push).toBe(false);
   });

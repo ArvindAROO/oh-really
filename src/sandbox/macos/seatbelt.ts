@@ -1,3 +1,4 @@
+import { lockedFolders } from "../../policy/check.js";
 import type { SandboxPolicy } from "../../policy/resolve.js";
 import type { PathKind } from "../path-kind.js";
 
@@ -54,12 +55,9 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, extra: SeatbeltExtra
     "(allow process-fork)",
     "(allow process-exec)",
     "(allow signal (target same-sandbox))",
+    "; Includes KERN_PROCARGS2, other processes' arguments. No Seatbelt rule",
+    "; blocks that call without breaking programs (bugs.md 20).",
     "(allow sysctl-read)",
-    "; ...except the arguments of other processes (tokens passed as --token=...).",
-    "; ps is refused anyway (setuid); this closes the direct sysctl route.",
-    "; A prefix: a lookup by number (CTL_KERN, KERN_PROCARGS2, <pid>) is checked as",
-    "; kern.procargs2.<pid>, so an exact name never matched (CI: the F7 check leaked).",
-    `(deny sysctl-read (sysctl-name-prefix "kern.procargs"))`,
     "(allow ipc-posix-shm)",
     "(allow pseudo-tty)",
     `(allow mach-lookup ${MACH_SERVICES.map((s) => `(global-name ${quote(s)})`).join(" ")})`,
@@ -84,6 +82,10 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, extra: SeatbeltExtra
     "",
     "; hidden (must stay after the grants)",
     ...policy.hidden.map((p) => `(deny file-read* file-write* ${subpath(p)})`),
+    "; ...and the folders around them cannot be renamed or deleted, or the hidden",
+    "; path would move to a name no rule covers (bugs.md 23). literal: the folder",
+    "; itself only, so files inside it can still be created and changed.",
+    ...lockedFolders(policy, "darwin").map((p) => `(deny file-write* (literal ${quote(p)}))`),
     "",
     "; network",
     ...networkRules(policy.network.mode, extra.proxyPort),

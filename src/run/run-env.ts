@@ -64,6 +64,13 @@ export function runEnvironment({
       TMPDIR: tmpDir,
       TMP: tmpDir,
       TEMP: tmpDir,
+      // Claude Code keeps runtime files in a fixed /tmp/claude-<uid> and does
+      // not derive it from TMPDIR. The sandbox does not grant /tmp, so it
+      // aborted at startup (bugs.md 25). Granting that folder would share it
+      // with the user's other Claude sessions; the private run folder is
+      // granted already and deleted after the run. Other tools ignore these.
+      CLAUDE_CODE_TMPDIR: tmpDir,
+      CLAUDE_TMPDIR: tmpDir,
       ...(canonicalHome && platform !== "win32" ? { HOME: canonicalHome } : {}),
       ...toolHome,
       ...proxy,

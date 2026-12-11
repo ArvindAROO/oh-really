@@ -94,7 +94,7 @@ oh really? t3code tried to read ~/.claude.json, denied
 
 ### 🛠️ Everyday work just works
 
-- **Git:** commit, branch and diff as usual. Pushing can be allowed _without_ handing over your SSH key.
+- **Git:** commit, branch and diff as usual. Your SSH keys and git logins are never passed in, so the tool can only push where it has its own access (a folder remote, or a token you gave it).
 - **Packages:** `npm i -g`, `pip install` and friends work. They install into a private space for that tool, so your real setup is never touched.
 - **Everything it starts** (shells, scripts, sub-agents) follows the same rules automatically.
 
@@ -167,11 +167,11 @@ hidden     = ["./.env"]             # keep these out of reach, even inside the f
 [network]
 allow = ["api.anthropic.com", "github.com"]   # everything else is blocked
 
-[git]
-push = false                        # it can commit; you push
 ```
 
-Run `oh-really explain claude` anytime to see the final rules in plain words.
+Run `oh-really explain claude` anytime to see the final rules in plain words. It also points out settings that can't work, such as hiding the project folder itself; `oh-really doctor` checks every profile against the current folder the same way.
+
+On macOS, a folder that holds a hidden file (and the project folder around it) can't be renamed or deleted while the tool runs, so the hidden file can't be moved out from under its rule. Files inside those folders work as normal. oh-really tells you which folders are locked when it starts.
 
 Two environment variables, set in your own shell. You normally need neither:
 

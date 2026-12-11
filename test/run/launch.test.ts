@@ -51,6 +51,29 @@ describe("launch", () => {
     ).rejects.toBeInstanceOf(NotSupportedError);
   });
 
+  it("refuses settings that hide the project folder itself, before starting anything", async () => {
+    const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const project = realpathSync.native(mkdtempSync(join(tmpdir(), "ohr-setup-")));
+    try {
+      writeFileSync(join(project, ".oh-really.toml"), '[files]\nhidden = ["./"]\n');
+      const err = capture();
+      await expect(
+        launch({
+          command: process.execPath,
+          args: ["-e", ""],
+          cwd: project,
+          yolo: false,
+          stderr: err.stream,
+          facts: unsupported,
+        }),
+      ).rejects.toThrow(/project folder/);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   it("reports a command that cannot be found", async () => {
     const err = capture();
     await expect(

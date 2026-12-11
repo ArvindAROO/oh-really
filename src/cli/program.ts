@@ -1,12 +1,16 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import type { Writable } from "node:stream";
 import { Command, CommanderError, Option } from "commander";
 import { evaluate } from "../platform/evaluate.js";
 import { gatherFacts } from "../platform/facts.js";
 import type { NetworkMode } from "../policy/profile.js";
+import { checkSetup } from "../policy/check.js";
 import { ProfileError } from "../policy/profile.js";
 import { findExecutable } from "../run/executable.js";
-import { CommandNotFoundError, launch, NotSupportedError } from "../run/launch.js";
+import { CommandNotFoundError, launch, NotSupportedError, SetupError } from "../run/launch.js";
+import { BUILTIN_PROFILES_DIR } from "../policy/builtin.js";
+import { appDirs } from "../run/dirs.js";
 import { prepare } from "../run/prepare.js";
 import { bannerEnabled, renderBanner, type Terminal } from "./banner.js";
 import { formatExplain, formatReport } from "./format.js";
@@ -93,7 +97,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       showBanner();
       const command = findExecutable(tool, process.env, io.cwd) ?? tool;
       const { toolName, policy, sources } = prepare(command, io.cwd, process.env);
-      io.stdout.write(formatExplain(toolName, policy, sources));
+      io.stdout.write(
+        formatExplain(toolName, policy, sources, checkSetup(policy, process.platform)),
+      );
     });
 
   program
@@ -104,7 +110,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       showBanner();
       const report = evaluate(gatherFacts(io.cwd, { probe: true }));
       io.stdout.write(formatReport(report));
-      exitCode = report.supported ? 0 : 1;
+      const settings = settingsCheck(io.cwd);
+      io.stdout.write(settings.text);
+      exitCode = report.supported && settings.ok ? 0 : 1;
     });
 
   try {
@@ -113,6 +121,40 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   } catch (err) {
     return handleError(err, io);
   }
+}
+
+/**
+ * `doctor`'s settings section: every built-in and user profile, combined with
+ * this folder's `.oh-really.toml`, checked for settings that cannot work.
+ */
+function settingsCheck(cwd: string): { ok: boolean; text: string } {
+  const env = process.env;
+  const dirs = appDirs({ platform: process.platform, home: homedir(), env });
+  const names = new Set<string>();
+  for (const dir of [BUILTIN_PROFILES_DIR, dirs.profiles]) {
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir)) if (f.endsWith(".toml")) names.add(f.slice(0, -5));
+  }
+  let ok = true;
+  const lines = ["", "Settings in this folder (each profile with this folder's .oh-really.toml):"];
+  for (const name of [...names].sort()) {
+    try {
+      const { policy } = prepare(name, cwd, env);
+      const { issues } = checkSetup(policy, process.platform);
+      if (issues.some((i) => i.level === "error")) ok = false;
+      if (issues.length === 0) lines.push(`  ok    ${name}`);
+      for (const issue of issues) {
+        const status =
+          issue.level === "error" ? "FAIL" : issue.level === "warning" ? "warn" : "note";
+        lines.push(`  ${status}  ${name}: ${issue.message}`);
+      }
+    } catch (err) {
+      if (!(err instanceof ProfileError)) throw err;
+      ok = false;
+      lines.push(`  FAIL  ${name}: ${err.message}`);
+    }
+  }
+  return { ok, text: lines.join("\n") + "\n" };
 }
 
 function isSpawnError(err: unknown): err is NodeJS.ErrnoException {
@@ -131,6 +173,12 @@ function handleError(err: unknown, io: CliIo): number {
   }
   if (err instanceof NotSupportedError) {
     io.stderr.write(`oh-really: ${err.message}.\n\n${formatReport(err.report)}`);
+    return 1;
+  }
+  if (err instanceof SetupError) {
+    io.stderr.write(
+      `oh-really: these settings cannot work, so nothing was started:\n${err.message}\n`,
+    );
     return 1;
   }
   if (err instanceof ProfileError) {

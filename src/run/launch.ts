@@ -13,6 +13,7 @@ import { join, relative } from "node:path";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { type RunningProxy, startProxy } from "../net/proxy.js";
+import { checkSetup, describeIssue } from "../policy/check.js";
 import { evaluate, type Facts, linuxOpenNetwork, type Report } from "../platform/evaluate.js";
 import { gatherFacts } from "../platform/facts.js";
 import type { SandboxPolicy } from "../policy/resolve.js";
@@ -40,6 +41,11 @@ export class NotSupportedError extends Error {
   constructor(readonly report: Report) {
     super("this system cannot enforce the oh-really sandbox");
   }
+}
+
+/** The settings cannot work (see `checkSetup`); nothing was started. */
+export class SetupError extends Error {
+  override name = "SetupError";
 }
 
 export interface LaunchOptions extends Overrides {
@@ -72,11 +78,28 @@ export async function launch(options: LaunchOptions): Promise<number> {
     return spawnInherit(executable, options.args, { cwd: options.cwd, env });
   }
 
+  // Settings first: a setup that cannot work is reported on any machine.
+  const { toolName, home, policy: requested } = prepare(executable, options.cwd, env, options);
+  const setup = checkSetup(requested, process.platform);
+  const errors = setup.issues.filter((i) => i.level === "error");
+  if (errors.length > 0) throw new SetupError(errors.map((i) => `  ${i.message}`).join("\n"));
+
   const facts = options.facts ?? gatherFacts(options.cwd);
   const report = evaluate(facts);
   if (!report.supported || !report.backend) throw new NotSupportedError(report);
 
-  const { toolName, home, policy: requested } = prepare(executable, options.cwd, env, options);
+  for (const issue of setup.issues) options.stderr.write(`oh-really: ${describeIssue(issue)}\n`);
+  if (setup.locked.length > 0) {
+    const shown = setup.locked
+      .map((p) => {
+        const r = relative(requested.cwd, p);
+        return r === "" ? "the project folder" : r.startsWith("..") ? p : `${r}/`;
+      })
+      .join(", ");
+    options.stderr.write(
+      `oh-really: these folders hold hidden files, so they can't be renamed or deleted during this run: ${shown}\n`,
+    );
+  }
   // --net open on Linux: Landlock where the kernel can keep abstract sockets
   // out of the shared network, otherwise the proxy with every host allowed.
   // OH_REALLY_NET_OPEN=proxy forces the proxy path, so it can be tested on

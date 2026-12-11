@@ -4,12 +4,32 @@ Open issues found during development. Fix each one test-first, then move it to "
 
 ## Open
 
+### 26. Claude Code is "Not logged in" inside the sandbox on macOS (N4)
+
+**Found:** 2026-12-09, re-review N4. **Status:** open. **Severity:** medium (usability; not a hole).
+On macOS the login lives in the Keychain (`Claude Code-credentials`), which the sandbox blocks on purpose. Allowing `com.apple.SecurityServer` did not help: the Keychain item's access list is bound to the normal `claude` binary, and under `sandbox-exec` the lookup comes back empty. On Linux the login is the file `~/.claude/.credentials.json`, inside the granted `~/.claude`, so it should work (not tested).
+
+**Workarounds seen working (2026-12-09, real Mac):**
+- Copy the Keychain item into the file Claude also reads. This leaves a lasting plaintext token (0600), as Linux already has:
+  `security find-generic-password -s "Claude Code-credentials" -w > ~/.claude/.credentials.json && chmod 600 ~/.claude/.credentials.json`
+- Pass `ANTHROPIC_API_KEY` (the claude profile passes `ANTHROPIC_*`). This bills the API, not the subscription.
+- Not tried: `claude setup-token`, which makes a long-lived token for `CLAUDE_CODE_OAUTH_TOKEN`. The profile passes `CLAUDE_*`, so it needs no code and never touches the Keychain. Check it against the Claude Code docs, then try it first.
+- A fresh `/login` inside the sandbox is unlikely to work: the login callback needs a local server and the new token goes to the Keychain.
+
+**Proposed fix in the re-review (not applied; the code was in `findings09122026.md`):** a new profile setting `[auth] keychain_service = "Claude Code-credentials"`. On macOS, before the run, oh-really (unsandboxed) runs `/usr/bin/security find-generic-password -s <service> -w`. It writes the value to a 0600 file in the run's private temp folder and sets `CLAUDE_CODE_HOST_CREDS_FILE` to that path in the tool's environment. Any failure means the tool simply starts logged out. Project files must be refused if they set `[auth]` (`narrowProfile`). Concerns before adopting it:
+- It must be opt-in. As written it sat in the built-in `claude.toml`, so it was on for everyone.
+- `CLAUDE_CODE_HOST_CREDS_FILE` is not a documented Claude Code setting and could change.
+- If the sandboxed Claude refreshes the token and the server rotates refresh tokens, the Keychain copy may stop working, logging the user out of Claude outside the sandbox too.
+- Its live Keychain read was never run.
+
+Claude also needs `platform.claude.com` (token refresh) and `downloads.claude.ai` (updates); both are now in `profiles/claude.toml`.
+
 ### 20. macOS: a sandboxed tool can read your other processes' command lines, and on some Macs their environment (F7)
 
-**Found:** 2026-11-27, security review F7. **Status:** won't fix (no Seatbelt rule can stop it), documented in the README FAQ (2026-12-07). One question left for a real Mac, below.
+**Found:** 2026-11-27, security review F7. **Status:** won't fix (no Seatbelt rule can stop it), documented in the README FAQ (2026-12-07). Answered on a real Mac 2026-12-09, below.
 **Severity:** medium, high where secrets live in the environment. One `sysctl(KERN_PROCARGS2)` call returns another process's arguments (`--token=...`, `mysql -pSECRET`) and, on the CI runner, its starting environment too, so API keys exported in your shell are readable. `ps` itself is refused (setuid). Linux is not affected (private PID namespace, proven on CI).
 
-**Environment:** the review's Mac (macOS 26) did not return it; the CI runner (`macos-latest`, Darwin 25.6) does (smoke check `cannot read another process's environment (F7)`, fourth macOS run). Unknown why they differ; System Integrity Protection is a guess. **Open question:** does it leak on an ordinary Mac? `npm run smoke` on a real Mac answers it.
+**Environment:** not returned on ordinary Macs. The review's Mac and the 2026-12-09 re-review Mac (macOS 26.5.1, System Integrity Protection on) both showed only arguments. The CI runner (`macos-latest`, Darwin 25.6) returns the environment too. SIP being off on GitHub's runners is the likely reason (not checked). So on a normal Mac, F7 leaks command-line arguments, not environment variables.
 
 **Every rule tried on macOS CI leaks or breaks programs:**
 | Rule | KERN_PROCARGS2 | Python / Node / curl |
@@ -47,17 +67,58 @@ Both backends hide paths, not files. oh-really warns when a hidden file has more
 
 ### 17. Not yet tried
 
-- Real tools (Claude Code, Codex, Gemini) for a full session under each sandbox.
-- macOS 12 to 15 with the F1 fix: the review ran on macOS 26 (Darwin 25).
-- Windows: no sandbox backend yet.
+- **Claude Code on macOS: done** (2026-12-09, real Mac, `proven.md` 7.1 to 7.3). It started once bug 25 was fixed and logged in with the bug 26 workaround. It edited files in the project, could not read or write outside it, and its telemetry was blocked. Still open there: logging in without a workaround (bug 26), and `proven.md` 7.4 (saving `~/.claude.json`).
+- Claude Code on Linux, and Codex and Gemini anywhere: never run under the sandbox.
+- macOS 12 to 15 with the F1 fix: only macOS 26 (Darwin 25) has been seen.
+- The `--net open` proxy path on a real Linux kernel older than 6.12: CI only forces it on a new kernel.
+- Windows: there is no Windows sandbox yet (`ARCHITECTURE.md`: AppContainer through koffi, planned). `oh-really <tool>` refuses to start and `doctor` reports "not ready" by design. Only the unit tests, `--yolo`, `doctor` and `explain` run there.
 
 ## Fixed
+
+### 23. A hidden file in a subfolder could be read by renaming a parent folder (N1)
+
+**Found:** 2026-12-09, re-review on a real Mac (N1; summary in bug 12). **Fixed in code:** 2026-12-11, tests in `test/policy/check.test.ts`, `test/sandbox/seatbelt.test.ts`, `test/run/launch.test.ts` and `test/cli/program.test.ts`, plus N1 smoke checks on both platforms. **Awaiting a green macOS and Linux CI run.**
+**Severity:** medium. It defeated `hidden`, the rule a user relies on to keep `.env` or `secrets/` inside the project away from the tool.
+
+**Why it worked:** macOS hides by path. With `hidden = ["./sub/.env"]` the profile allows the project and denies `/proj/sub/.env`. `mv sub s2` is checked against `/proj/sub` and `/proj/s2`: neither is the hidden path and both are in the project, so it was allowed, and the file then sat at `/proj/s2/.env`, which nothing hid. A rename needs both names to be writable, so only folders inside a read-write grant can be moved; folders outside every grant were never at risk.
+**A second route, found while fixing it:** the project folder itself could be moved into the tool's own home (also writable), carrying even a top-level `./.env` along. The re-review had marked top-level hidden files as safe.
+
+**Fix (macOS):** for each hidden path inside a read-write grant, every folder from its parent up to the outermost grant around it, that grant included, gets `(deny file-write* (literal <folder>))` after the grants (`lockedFolders` in `src/policy/check.ts`). `literal` covers the folder itself only: files inside can still be created, changed and removed, but the folder cannot be renamed, moved or deleted. Startup says which folders are locked, and `explain` lists them.
+**Linux:** no lock. bwrap covers a hidden file with a mount, which moves with its folder, and the project folder is a mount that cannot be renamed. The same smoke checks prove it there.
+**Cost:** during a run a tool cannot rename or delete a folder that holds a hidden path (a branch switch that removes such a folder fails).
+
+**Settings that cannot work are now reported** (`checkSetup`), at startup, in `explain` ("Problems with these settings") and in `doctor` ("Settings in this folder", every profile combined with the folder's `.oh-really.toml`):
+- error, nothing starts: a hidden path that is, or contains, the project folder.
+- warning: a path that is both granted and hidden, or granted inside a hidden folder (hidden wins).
+- note: a hidden path outside everything the tool can reach (it changes nothing).
+
+**Smoke checks (`scripts/smoke.sh`, "N1"):** renaming the folder above a hidden file, a folder further up, another spelling (`SUB`), deleting and recreating the folder, moving the project into the tool's home; files inside the protected folders still writable; startup names the locked folders (macOS); hiding the project folder is refused.
+
+### 27. "Git push: not allowed" was shown but never enforced (N5)
+
+**Found:** 2026-12-09, re-review N5. **Resolved:** 2026-12-11, wording only (decided: the behaviour is as intended). Tests in `test/cli/format.test.ts`.
+`explain` said "Git push: not allowed" and the README said pushing "can be allowed", but nothing reads `git.push`, and nothing can: the proxy sees only `github.com:443` and cannot tell a push from a fetch without decrypting. A push to a folder remote worked; an HTTPS push stopped only for lack of credentials; SSH fails only because port 22 and `~/.ssh` are not granted.
+**Now:** `explain` says "Git push: not blocked, but no SSH keys or git logins are passed in", the README says the same, and the `[git] push` example is gone from the README. The `git.push` setting is still accepted and has no effect.
+
+### 25. Claude Code would not start: it uses a fixed `/tmp/claude-<uid>` (N3)
+
+**Found:** 2026-12-09, re-review N3 (`EPERM: operation not permitted, open '/tmp/claude-501'`). **Fixed:** 2026-12-11, tests in `test/run/run-env.test.ts`. The same change was run on the re-review Mac, where `oh-really claude` then started.
+**Severity:** high: `oh-really claude` could not start on macOS.
+Claude Code keeps runtime files in `/tmp/claude-<uid>` and does not derive it from `TMPDIR`. The sandbox does not grant `/tmp`. Granting that folder would let a sandboxed Claude read other Claude sessions' temp files.
+**Fix:** the tool's environment sets `CLAUDE_CODE_TMPDIR` and `CLAUDE_TMPDIR` to the run's private temp folder, which is already granted and deleted after the run. An inherited value cannot override it. Other tools ignore these. On Linux bwrap's private `/tmp` probably hid the problem.
+
+### 24. git could not start under the default profile with a `~/.gitconfig` (N2)
+
+**Found:** 2026-12-09, re-review N2. **Fixed:** 2026-12-11, test in `test/profiles.test.ts`. Not yet run on a Mac.
+On macOS an ungranted file is visible (bug 22) but unreadable, so git got `Operation not permitted` on `~/.gitconfig` and stopped.
+**Fix:** every built-in profile, `default` included, grants `~/.gitconfig` and `~/.config/git/config` read-only.
 
 ### 12. Security review fixes (F1 to F10) seen working on real machines
 
 **Found:** 2026-11-27, security review on a real Mac (`findings.md`, findings F1 to F10, deleted 2026-12-07 once everything in it was fixed or tracked here).
 **Verified:** 2026-12-07 on Linux and macOS CI, except F7 on macOS, which is now bug 20. F3 is bug 21, F6 is bug 16 and F9 is bug 22. The review's "not covered" list is bugs 13, 14, 15 and 17.
-**Fixed in code:** 2026-12-07. Every fix has a unit test, and the ones that depend on the OS have a smoke check in `scripts/smoke.sh`. None has run on real Linux or macOS yet. The smoke script has never run at all, because the dev machine has no bash.
+**Re-review on a real Mac (2026-12-09, `findings09122026.md`, everything in it now tracked here, so it can be deleted):** F1 to F10 all held; smoke 38 passed, 0 failed, 2 known gaps. A further escape round also held: script files and git run through oh-really, hooks run *during* a sandboxed commit, symlink and `../` and `/dev/fd` and `dir_fd` tricks on hidden paths, case and Unicode spellings, nested `oh-really --yolo`/`--rw`/`--net open` and `sandbox-exec` from inside, project files trying to widen access, and allowlist bypasses (`localhost`, `2130706433`, `169.254.169.254`, a rebinding name). It found bugs 23 to 27.
+**Fixed in code:** 2026-12-07. Every fix has a unit test, and the ones that depend on the OS have a smoke check in `scripts/smoke.sh`. The CI runs below verified them, and on 2026-12-09 the smoke test passed on a real Mac (macOS 26.5.1) too: 0 failed, 2 known gaps (F6, F7).
 
 Each open question, and the CI check that answers it:
 
@@ -167,7 +228,7 @@ macOS was not affected the same way: Seatbelt rules match paths and mount nothin
 
 **Found:** 2026-11-26 on L1, `proven.md` 4.6.
 **Where:** the hidden-path handling in `buildBwrapArgs`, `src/sandbox/linux/bwrap.ts`.
-**Fixed:** 2026-11-26 (Linux), test in `test/sandbox/bwrap.test.ts`. Hidden files are covered by an empty, read-only regular file in the run's temp folder instead of `/dev/null`. Also covered by `scripts/smoke.sh`. **Awaiting re-test on L1** (repeat 4.6). macOS hides files with a Seatbelt deny rule, so there a hidden file still gives "Operation not permitted" rather than reading as empty. The content is protected on both.
+**Fixed:** 2026-11-26 (Linux), test in `test/sandbox/bwrap.test.ts`. Hidden files are covered by an empty, read-only regular file in the run's temp folder instead of `/dev/null`. Also covered by `scripts/smoke.sh`. **Verified** 2026-12-07 by Linux CI (smoke check `a hidden file reads as empty (Linux)`). macOS hides files with a Seatbelt deny rule, so there a hidden file still gives "Operation not permitted" rather than reading as empty. The content is protected on both.
 **Severity:** low. The content is protected either way. This is about predictable behaviour.
 
 With `hidden = ["./.env"]`, `cat .env` inside the sandbox gives `Permission denied` rather than an empty file.

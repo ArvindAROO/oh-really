@@ -11,6 +11,7 @@ Status: **proven** (seen working), **failed** (seen broken, tracked in `bugs.md`
 | W1 | Windows 10 22H2 (build 19045) | x64, Node 22.14, project on NTFS `D:` |
 | L1 | Ubuntu on WSL2 | x64, kernel 6.18.58.1-microsoft-standard-WSL2, bubblewrap 0.9.0, nvm Node |
 | M1 | macOS, GitHub Actions `macos-latest` runner | arm64 (Apple Silicon), Darwin 25.6.0, Node 22 |
+| M2 | macOS 26.5.1 (build 25F80), a real Mac | arm64, Darwin 25.5.0, Node 22.23.5, System Integrity Protection on (re-review 2026-12-09, `bugs.md` 12) |
 | L2 | Ubuntu, GitHub Actions `ubuntu-latest` runner | x64, kernel 7.0.0-1020-azure (Landlock ABI 8), bubblewrap 0.11.1, Node 24 |
 
 Note on L1 results dated 2026-11-26 before the relink: those runs used the same source, but launched through the Windows npm shim that WSL finds via the appended Windows PATH. Linux Node ran the build in the Windows project folder. From the relink on, `oh-really` is linked from a Linux copy (`which -a oh-really` lists the `~/.nvm` one first).
@@ -26,7 +27,7 @@ Note on L1 results dated 2026-11-26 before the relink: those runs used the same 
 | 1.3 | Sandboxed launch is refused on Windows, with the report, nothing started | W1 | 2026-11-25 | proven |
 | 1.4 | `doctor` with bubblewrap missing fails only the bubblewrap check | L1 | 2026-11-26 | proven |
 | 1.5 | Sandboxed launch is refused when bubblewrap is missing | L1 | 2026-11-26 | proven |
-| 1.6 | `doctor` reports a supported macOS as ready, and starts a program under the real profile | M1 | 2026-12-07 | proven (CI smoke: `doctor reports ready (and starts a program in the sandbox)`, `can write, read and delete inside the project`) |
+| 1.6 | `doctor` reports a supported macOS as ready, and starts a program under the real profile | M1, M2 | 2026-12-09 | proven (CI smoke, and on a real Mac: the "Sandbox starts a program" check, smoke 38 passed, 0 failed) |
 
 **1.1** `oh-really doctor`:
 ```
@@ -141,6 +142,7 @@ Run from a scratch folder `~/ohr-test` with the default (strict) profile:
 | 5.3 | `--net open` gives full network | L2 | 2026-12-07 | proven for the Landlock path (CI smoke: reaches the internet, plain TCP works, abstract and file sockets blocked) |
 | 5.4 | `--net open` through the proxy (kernels before 6.12): web traffic works, the notice is printed, sockets and plain TCP are refused | L2 | 2026-12-07 | proven with the path forced by `OH_REALLY_NET_OPEN=proxy` on a new kernel. Not yet seen on a real pre-6.12 kernel |
 | 5.5 | A tool cannot type into the user's terminal (TIOCSTI, F4) | L2 | 2026-12-07 | proven (CI smoke, with `dev.tty.legacy_tiocsti=1` so the call works outside the sandbox) |
+| 5.7 | Allowlist blocks the real Claude Code's telemetry (`http-intake.logs.us5.datadoghq.com`) and keeps its API hosts reachable | M2 | 2026-12-09 | proven |
 | 5.6 | macOS: allowlist and `--net open` reach HTTPS sites (certificate checks work), `--net open` allows plain TCP, socket files stay blocked | M1 | 2026-12-07 | proven (CI smoke, third macOS run) |
 
 - **5.1** `oh-really curl ... https://example.com`: `Could not resolve host`. The sandbox has no network and no DNS.
@@ -171,7 +173,7 @@ Run from a scratch folder `~/ohr-test` with the default (strict) profile:
 
 | # | Behaviour | Machine | Date | Status |
 |---|---|---|---|---|
-| 7.1 | `oh-really claude` starts, logs in and answers | L1 | | pending |
-| 7.2 | Claude can edit files in the project | L1 | | pending |
-| 7.3 | Claude cannot read files outside the project | L1 | | pending |
+| 7.1 | `oh-really claude` starts, logs in and answers | M2 | 2026-12-09 | failed: would not start (bug 25), then "Not logged in" (bug 26). Worked with the bug 25 fix and a hand-copied login file |
+| 7.2 | Claude can edit files in the project | M2 | 2026-12-09 | proven (it wrote its own test report in the project) |
+| 7.3 | Claude cannot read files outside the project | M2 | 2026-12-09 | proven (its Read tool, bash, Python and Node all got `EPERM` on an outside file; writes to `~` refused) |
 | 7.4 | Claude can save `~/.claude.json` (suspected to fail: it may save by writing a temp file in the home folder and renaming it) | L1 | | pending |

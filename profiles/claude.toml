@@ -6,12 +6,14 @@ match = ["claude"]
 
 [files]
 read_write = ["~/.claude", "~/.claude.json"]
-read_only = ["~/.gitconfig"]
+read_only = ["~/.gitconfig", "~/.config/git/config"]
 
 [network]
 allow = [
   "api.anthropic.com",
   "claude.ai",
+  "downloads.claude.ai",
+  "platform.claude.com",
   "console.anthropic.com",
   "registry.npmjs.org",
   "github.com",

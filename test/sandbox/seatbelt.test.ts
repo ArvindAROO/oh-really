@@ -64,11 +64,50 @@ describe("buildSeatbeltProfile", () => {
     expect(off).not.toMatch(/allow network/);
   });
 
-  it("hides other processes' arguments, after the general sysctl allow so the deny wins", () => {
-    // A prefix, since lookups by number carry the pid on the end of the name.
-    const deny = profile.indexOf(`(deny sysctl-read (sysctl-name-prefix "kern.procargs"))`);
-    expect(deny).toBeGreaterThan(-1);
-    expect(deny).toBeGreaterThan(profile.indexOf("(allow sysctl-read)"));
+  it("carries no sysctl name rule for other processes' arguments (it never matched, bugs.md 20)", () => {
+    expect(profile).not.toContain("procargs)");
+    expect(profile).not.toContain("(deny sysctl-read");
+  });
+
+  describe("folders around hidden paths (bugs.md 23)", () => {
+    const nested = buildSeatbeltProfile(
+      { ...policy, hidden: ["/Users/me/project/a/b/c/.env", "/Users/me/project/sub/.env"] },
+      extra,
+    );
+    const lock = (p: string) => `(deny file-write* (literal "${p}"))`;
+
+    it("locks every folder from the hidden path up to the project folder", () => {
+      for (const p of [
+        "/Users/me/project/a/b/c",
+        "/Users/me/project/a/b",
+        "/Users/me/project/a",
+        "/Users/me/project/sub",
+        // The project itself could otherwise be moved into the tool's home.
+        "/Users/me/project",
+      ]) {
+        expect(nested).toContain(lock(p));
+      }
+    });
+
+    it("locks only the folders themselves, so files inside them stay writable", () => {
+      expect(nested).not.toContain(`(deny file-write* (subpath "/Users/me/project/a"))`);
+      expect(nested).not.toContain(lock("/Users/me"));
+    });
+
+    it("puts the locks after the grants, so they win", () => {
+      expect(nested.indexOf(lock("/Users/me/project/sub"))).toBeGreaterThan(
+        nested.indexOf(`(allow file-read* file-write* (subpath "/Users/me/project"))`),
+      );
+    });
+
+    it("locks the project folder for a top-level hidden file too", () => {
+      expect(profile).toContain(lock("/Users/me/project"));
+    });
+
+    it("locks nothing without hidden paths", () => {
+      const none = buildSeatbeltProfile({ ...policy, hidden: [] }, extra);
+      expect(none).not.toContain("(deny file-write* (literal");
+    });
   });
 
   it("lets TLS clients check certificates (regression: curl failed with error 60 on macOS CI)", () => {

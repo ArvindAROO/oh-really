@@ -85,8 +85,26 @@ describe("formatExplain", () => {
     expect(text).toContain("  /home/me/.claude");
     expect(text).toContain("claude can read:");
     expect(text).toContain("Internet: only api.anthropic.com");
-    expect(text).toContain("Git push: not allowed");
+    expect(text).toContain("Git push: not blocked, but no SSH keys or git logins are passed in");
+    expect(text).not.toContain("Git push: not allowed");
     expect(text).toContain("Settings from: /profiles/claude.toml");
+  });
+
+  it("shows locked folders and problems when there are any", () => {
+    const text = formatExplain("claude", policy, [], {
+      locked: ["/home/me/project/sub"],
+      issues: [{ level: "warning", message: "X is granted, but it is also hidden." }],
+    });
+    expect(text).toContain("Locked in place");
+    expect(text).toContain("  /home/me/project/sub");
+    expect(text).toContain("Problems with these settings:");
+    expect(text).toContain("  warning: X is granted, but it is also hidden.");
+  });
+
+  it("shows neither section for an ordinary setup", () => {
+    const text = formatExplain("claude", policy, []);
+    expect(text).not.toContain("Locked in place");
+    expect(text).not.toContain("Problems with these settings");
   });
 
   it("explains each network mode", () => {

@@ -1,5 +1,10 @@
 # Used for any tool without its own profile.
-# Strictest settings: the current folder only, no extra files, no network.
+# Strictest settings: the current folder only, no network. The one extra file
+# is your git config, read-only: on macOS git refuses to start when it can see
+# the file but not read it (bugs.md 24).
 
 [tool]
 name = "default"
+
+[files]
+read_only = ["~/.gitconfig", "~/.config/git/config"]

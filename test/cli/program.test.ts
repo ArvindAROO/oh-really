@@ -60,6 +60,63 @@ describe("oh-really CLI", () => {
     expect(result.code).toBe(result.stdout.includes("FAIL") ? 1 : 0);
   });
 
+  describe("settings that cannot work (bugs.md 23)", () => {
+    async function inProject(toml: string, ...argv: string[]) {
+      const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } =
+        await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const project = realpathSync.native(mkdtempSync(join(tmpdir(), "ohr-cli-setup-")));
+      mkdirSync(join(project, "sub"));
+      writeFileSync(join(project, ".oh-really.toml"), toml);
+      const out = new PassThrough();
+      const err = new PassThrough();
+      let stdout = "";
+      let stderr = "";
+      out.on("data", (d) => (stdout += d));
+      err.on("data", (d) => (stderr += d));
+      try {
+        const code = await runCli(argv, { stdout: out, stderr: err, cwd: project });
+        return { code, stdout, stderr, project };
+      } finally {
+        rmSync(project, { recursive: true, force: true });
+      }
+    }
+
+    it("explain lists the problems", async () => {
+      const r = await inProject(
+        '[files]\nhidden = ["./", "/etc/oh-really-x"]\n',
+        "explain",
+        "claude",
+      );
+      expect(r.stdout).toContain("Problems with these settings:");
+      expect(r.stdout).toMatch(/error: .* project folder/);
+      expect(r.stdout).toMatch(/note: .*changes nothing/);
+    });
+
+    it("explain lists the locked folders on macOS", async () => {
+      const r = await inProject('[files]\nhidden = ["./sub/.env"]\n', "explain", "claude");
+      if (process.platform === "darwin") {
+        expect(r.stdout).toContain("Locked in place");
+      } else {
+        expect(r.stdout).not.toContain("Locked in place");
+      }
+    });
+
+    it("doctor checks every profile against this folder and fails on an error", async () => {
+      const r = await inProject('[files]\nhidden = ["./"]\n', "doctor");
+      expect(r.stdout).toContain("Settings in this folder");
+      expect(r.stdout).toMatch(/FAIL {2}claude: .*project folder/);
+      expect(r.code).toBe(1);
+    });
+
+    it("startup refuses, with exit code 1 and the reason", async () => {
+      const r = await inProject('[files]\nhidden = ["./"]\n', process.execPath, "-e", "");
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("these settings cannot work, so nothing was started");
+    });
+  });
+
   describe("banner", () => {
     /** Run with stderr pretending to be an interactive terminal and a clean environment. */
     async function cliTty(...argv: string[]) {

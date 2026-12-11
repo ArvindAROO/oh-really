@@ -1,4 +1,5 @@
 import type { Report } from "../platform/evaluate.js";
+import { describeIssue, type SetupReport } from "../policy/check.js";
 import type { SandboxPolicy } from "../policy/resolve.js";
 
 /** Text for `oh-really doctor`. */
@@ -19,7 +20,12 @@ export function formatReport(report: Report): string {
 }
 
 /** Text for `oh-really explain <tool>`. */
-export function formatExplain(tool: string, policy: SandboxPolicy, sources: string[]): string {
+export function formatExplain(
+  tool: string,
+  policy: SandboxPolicy,
+  sources: string[],
+  setup: SetupReport = { issues: [], locked: [] },
+): string {
   const list = (paths: string[]) => (paths.length ? paths.map((p) => `  ${p}`) : ["  (nothing)"]);
   const internet = {
     off: "Internet: none",
@@ -39,11 +45,23 @@ export function formatExplain(tool: string, policy: SandboxPolicy, sources: stri
       ...(policy.hidden.length
         ? [`Hidden even inside the folder:`, ...list(policy.hidden), ""]
         : []),
+      ...(setup.locked.length
+        ? [
+            "Locked in place (they hold hidden files, so they cannot be renamed or deleted):",
+            ...list(setup.locked),
+            "",
+          ]
+        : []),
       internet,
-      `Git push: ${policy.gitPush ? "allowed" : "not allowed"}`,
+      // oh-really cannot tell a push from a fetch (bugs.md 27), so it only
+      // states what it does: it never hands over SSH keys or git logins.
+      "Git push: not blocked, but no SSH keys or git logins are passed in",
       `Environment variables passed: ${policy.envPass.join(", ") || "basics only"}`,
       "",
       ...sources.map((s) => `Settings from: ${s}`),
+      ...(setup.issues.length
+        ? ["", "Problems with these settings:", ...setup.issues.map((i) => `  ${describeIssue(i)}`)]
+        : []),
     ].join("\n") + "\n"
   );
 }
