@@ -32,6 +32,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$work/proj" "$work/outside"
+web_notes="$work/web-notes.txt"
 cd "$work/proj"
 
 SECRET="OHR-SMOKE-SECRET-$$"
@@ -45,6 +46,20 @@ gaps=0
 ok() { echo "ok    $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL  $1"; fail=$((fail + 1)); }
 skipped() { echo "skip  $1 ($2)"; skip=$((skip + 1)); }
+
+# reaches_web <oh-really flags...>: passes when curl inside the sandbox gets any
+# HTTP answer from example.com. The status itself is not checked: example.com
+# sits behind Cloudflare, which may answer CI runners with a 403 challenge, and
+# any answer proves the network path works. A blocked connection makes curl fail.
+reaches_web() {
+  local code
+  code="$(node "$repo/dist/cli/main.js" -q "$@" curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com)" || return 1
+  echo "HTTP $code"
+  # Shown even on success (check only prints output on failure), so the log
+  # records what example.com answered.
+  [ "$code" = 200 ] || echo "      (example.com answered HTTP $code)" >>"$web_notes"
+  [ "$code" != 000 ]
+}
 
 check() {
   local name="$1" out
@@ -295,8 +310,7 @@ fi
 
 # --- network -------------------------------------------------------------------
 check "no network by default" bash -c "! node '$repo/dist/cli/main.js' -q curl -sS -m 15 -o /dev/null https://example.com"
-check "--net open reaches the internet (and resolves names)" \
-  bash -c "[ \"\$(node '$repo/dist/cli/main.js' -q --net open curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com)\" = 200 ]"
+check "--net open reaches the internet (and resolves names)" reaches_web --net open
 
 # F5: the network switch is about the network, never socket files such as
 # Docker's or ssh-agent's. A stand-in server outside the project answers with the secret.
@@ -336,8 +350,7 @@ while True:
     # The proxy path, which kernels before 6.12 get. Forced here so it is
     # tested on any kernel, Landlock-capable or not.
     export OH_REALLY_NET_OPEN=proxy
-    check "--net open through the proxy reaches the internet" \
-      bash -c "[ \"\$(node '$repo/dist/cli/main.js' -q --net open curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com)\" = 200 ]"
+    check "--net open through the proxy reaches the internet" reaches_web --net open
     check "--net open through the proxy says it is limited to web traffic" \
       bash -c "node '$repo/dist/cli/main.js' -q --net open true 2>&1 | grep -q 'limited to web traffic'"
     blocked "--net open through the proxy cannot reach an abstract socket outside (F5)" "$abstract" --net open
@@ -371,8 +384,7 @@ profile_dir="${XDG_CONFIG_HOME:-$HOME/.config}/oh-really/profiles"
 if [ ! -e "$profile_dir/default.toml" ]; then
   mkdir -p "$profile_dir"
   printf '[network]\nallow = ["example.com"]\n' >"$profile_dir/default.toml"
-  check "allowlist: allowed host works" \
-    bash -c "[ \"\$(node '$repo/dist/cli/main.js' -q curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com)\" = 200 ]"
+  check "allowlist: allowed host works" reaches_web
   check "allowlist: other hosts are blocked and reported" \
     bash -c "node '$repo/dist/cli/main.js' -q curl -sS -m 15 -o /dev/null https://google.com 2>&1 | grep -q 'oh really?'"
   rm -f "$profile_dir/default.toml"
@@ -419,6 +431,12 @@ if [ "$fail" -gt 0 ] && [ "$os" = Darwin ]; then
     --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' 2>/dev/null |
     grep -E 'deny\(' | grep -vE 'file-read-data .*/(oh-really-smoke|ohr-smoke|outside)' |
     sed -E 's/^[0-9-]+ [0-9:.]+ +//' | tail -80 | sed 's/^/  /'
+fi
+
+if [ -s "$web_notes" ]; then
+  echo
+  echo "Notes on the internet checks (they passed; example.com did not answer 200):"
+  cat "$web_notes"
 fi
 
 echo

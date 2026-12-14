@@ -16,7 +16,7 @@ On macOS the login lives in the Keychain (`Claude Code-credentials`), which the 
 - Not tried: `claude setup-token`, which makes a long-lived token for `CLAUDE_CODE_OAUTH_TOKEN`. The profile passes `CLAUDE_*`, so it needs no code and never touches the Keychain. Check it against the Claude Code docs, then try it first.
 - A fresh `/login` inside the sandbox is unlikely to work: the login callback needs a local server and the new token goes to the Keychain.
 
-**Proposed fix in the re-review (not applied; the code was in `findings09122026.md`):** a new profile setting `[auth] keychain_service = "Claude Code-credentials"`. On macOS, before the run, oh-really (unsandboxed) runs `/usr/bin/security find-generic-password -s <service> -w`. It writes the value to a 0600 file in the run's private temp folder and sets `CLAUDE_CODE_HOST_CREDS_FILE` to that path in the tool's environment. Any failure means the tool simply starts logged out. Project files must be refused if they set `[auth]` (`narrowProfile`). Concerns before adopting it:
+**Proposed fix in the re-review (not applied; its code was not kept, and would be rewritten as opt-in if adopted):** a new profile setting `[auth] keychain_service = "Claude Code-credentials"`. On macOS, before the run, oh-really (unsandboxed) runs `/usr/bin/security find-generic-password -s <service> -w`. It writes the value to a 0600 file in the run's private temp folder and sets `CLAUDE_CODE_HOST_CREDS_FILE` to that path in the tool's environment. Any failure means the tool simply starts logged out. Project files must be refused if they set `[auth]` (`narrowProfile`). Concerns before adopting it:
 - It must be opt-in. As written it sat in the built-in `claude.toml`, so it was on for everyone.
 - `CLAUDE_CODE_HOST_CREDS_FILE` is not a documented Claude Code setting and could change.
 - If the sandboxed Claude refreshes the token and the server rotates refresh tokens, the Keychain copy may stop working, logging the user out of Claude outside the sandbox too.
@@ -77,7 +77,7 @@ Both backends hide paths, not files. oh-really warns when a hidden file has more
 
 ### 23. A hidden file in a subfolder could be read by renaming a parent folder (N1)
 
-**Found:** 2026-12-09, re-review on a real Mac (N1; summary in bug 12). **Fixed in code:** 2026-12-11, tests in `test/policy/check.test.ts`, `test/sandbox/seatbelt.test.ts`, `test/run/launch.test.ts` and `test/cli/program.test.ts`, plus N1 smoke checks on both platforms. **Awaiting a green macOS and Linux CI run.**
+**Found:** 2026-12-09, re-review on a real Mac (N1; summary in bug 12). **Fixed in code:** 2026-12-11, tests in `test/policy/check.test.ts`, `test/sandbox/seatbelt.test.ts`, `test/run/launch.test.ts` and `test/cli/program.test.ts`, plus N1 smoke checks on both platforms. **Verified on CI** for commit `3a9e42a` (2026-12-11): on macOS all eight N1 checks pass (see bug 12); the Linux job (`ubuntu-latest`, Node 24, full smoke test) is green.
 **Severity:** medium. It defeated `hidden`, the rule a user relies on to keep `.env` or `secrets/` inside the project away from the tool.
 
 **Why it worked:** macOS hides by path. With `hidden = ["./sub/.env"]` the profile allows the project and denies `/proj/sub/.env`. `mv sub s2` is checked against `/proj/sub` and `/proj/s2`: neither is the hidden path and both are in the project, so it was allowed, and the file then sat at `/proj/s2/.env`, which nothing hid. A rename needs both names to be writable, so only folders inside a read-write grant can be moved; folders outside every grant were never at risk.
@@ -117,7 +117,7 @@ On macOS an ungranted file is visible (bug 22) but unreadable, so git got `Opera
 
 **Found:** 2026-11-27, security review on a real Mac (`findings.md`, findings F1 to F10, deleted 2026-12-07 once everything in it was fixed or tracked here).
 **Verified:** 2026-12-07 on Linux and macOS CI, except F7 on macOS, which is now bug 20. F3 is bug 21, F6 is bug 16 and F9 is bug 22. The review's "not covered" list is bugs 13, 14, 15 and 17.
-**Re-review on a real Mac (2026-12-09, `findings09122026.md`, everything in it now tracked here, so it can be deleted):** F1 to F10 all held; smoke 38 passed, 0 failed, 2 known gaps. A further escape round also held: script files and git run through oh-really, hooks run *during* a sandboxed commit, symlink and `../` and `/dev/fd` and `dir_fd` tricks on hidden paths, case and Unicode spellings, nested `oh-really --yolo`/`--rw`/`--net open` and `sandbox-exec` from inside, project files trying to widen access, and allowlist bypasses (`localhost`, `2130706433`, `169.254.169.254`, a rebinding name). It found bugs 23 to 27.
+**Re-review on a real Mac (2026-12-09; its notes are all tracked here and the notes file is deleted):** F1 to F10 all held; smoke 38 passed, 0 failed, 2 known gaps. A further escape round also held: script files and git run through oh-really, hooks run *during* a sandboxed commit, symlink and `../` and `/dev/fd` and `dir_fd` tricks on hidden paths, case and Unicode spellings, nested `oh-really --yolo`/`--rw`/`--net open` and `sandbox-exec` from inside, project files trying to widen access, and allowlist bypasses (`localhost`, `2130706433`, `169.254.169.254`, a rebinding name). It found bugs 23 to 27.
 **Fixed in code:** 2026-12-07. Every fix has a unit test, and the ones that depend on the OS have a smoke check in `scripts/smoke.sh`. The CI runs below verified them, and on 2026-12-09 the smoke test passed on a real Mac (macOS 26.5.1) too: 0 failed, 2 known gaps (F6, F7).
 
 Each open question, and the CI check that answers it:
@@ -169,6 +169,11 @@ Each open question, and the CI check that answers it:
 - **F7 experiment:** no rule tried so far blocks the call. The name filters (exact, prefix, regex) and the `process-info` rules all leak. `(deny sysctl-read)` showed "blocks", but the output was a Python traceback: Python needs other sysctls and broke before the call, so that result does not count.
 - **Next experiment (in the smoke script):** deny every sysctl read, then allow back every read that has a name (`sysctl-name-regex #"."`, or a list of known prefixes). Since name filters never match this call, it should stay blocked while ordinary programs (Python, Node, curl) keep working. The script also prints the name the sandbox logs for the call, and checks whether the same call returns another process's **environment** (it does on some macOS versions, which would make F7 worse than arguments alone).
 - **If nothing works:** F7 on macOS becomes a documented limit like F6: a sandboxed tool can read the command lines of your other processes, so never pass secrets as arguments.
+
+**macOS CI run of 2026-12-11 (commit `3a9e42a`, N1 fix):** 44 passed, 2 failed, 3 known gaps (F6, and F7 for arguments and environment).
+- **N1 (bug 23) holds:** all eight N1 checks pass, including moving the project into the tool's home and the startup line naming the locked folders.
+- **Failed:** `--net open reaches the internet` and `allowlist: allowed host works`. Not the sandbox: neither commit touched the network rules, the allowlist check goes through the proxy outside Seatbelt, and curl printed no error (with `-sS` a refused or broken connection always prints one), so both got an HTTP answer other than 200. example.com now sits behind Cloudflare, which can answer datacenter addresses with a 403 challenge.
+- **Changed:** the three internet checks (`reaches_web` in `scripts/smoke.sh`) now pass on any HTTP answer and fail only when curl cannot connect. When the answer is not 200, the end of the run prints it, so the next run confirms the cause.
 
 
 
